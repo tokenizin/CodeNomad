@@ -299,14 +299,7 @@
         "baseURL": "https://inference-api.nousresearch.com/v1"
       },
       "models": {
-        "meituan/longcat-2.0:free": {
-          "id": "meituan/longcat-2.0:free",
-          "name": "LongCat 2.0 (free)",
-          "tool_call": true,
-          "reasoning": false,
-          "attachment": false
-        }
-      }
+            }
     }
   },
   "agent": {
