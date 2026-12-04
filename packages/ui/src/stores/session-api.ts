@@ -9,6 +9,11 @@ import {
 } from "../types/session"
 import type { Message } from "../types/message"
 import { availabilityFromCachedModel } from "../lib/model-sync/availability"
+import {
+  cacheCapabilitiesFromRecord,
+  engineCapabilitiesFromSdk,
+  mergeCapabilities,
+} from "../lib/model-sync/capabilities"
 import type { Session as SDKSession, SessionListResponse } from "@opencode-ai/sdk/v2/client"
 
 import { instances } from "./instances"
@@ -1113,8 +1118,14 @@ async function fetchProviders(instanceId: string): Promise<void> {
           limit: model.limit,
           cost: model.cost,
           variantKeys: Object.keys(model.variants ?? {}),
-          // Merge capabilities and status from model sync cache
-          capabilities: syncEntry?.capabilities as any,
+          // SCR-2026-12-05-001: engine `/config/providers` `model.capabilities`
+          // is the PRIMARY capability source; the model-sync cache is ADDITIVE
+          // (refines flags the engine left unset, never downgrades engine true).
+          // A missing cache entry MUST NOT erase engine capabilities (I-1).
+          capabilities: mergeCapabilities(
+            engineCapabilitiesFromSdk(model.capabilities),
+            cacheCapabilitiesFromRecord(syncEntry?.capabilities),
+          ),
           status: syncEntry?.status as any,
           lastTested: syncEntry?.lastTested,
           errorDetails: syncEntry?.errorDetails,

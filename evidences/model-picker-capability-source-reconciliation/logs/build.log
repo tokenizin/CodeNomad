@@ -1,0 +1,27 @@
+=== build @neuralnomads/codenomad ===
+
+[package-opencode-plugin] Packing @codenomad/codenomad-opencode-plugin
+npm notice
+npm notice package: @codenomad/codenomad-opencode-plugin@0.18.0
+npm notice Tarball Contents
+npm notice 3.5kB README.md
+npm notice 6.8kB dist/codenomad.js
+npm notice 8.6kB dist/lib/background-process.js
+npm notice 3.8kB dist/lib/client.js
+npm notice 5.7kB dist/lib/ollama-fallback.js
+npm notice 6.2kB dist/lib/request.js
+npm notice 2.6kB dist/lib/tool-gate.js
+npm notice 486B package.json
+npm notice Tarball Details
+npm notice name: @codenomad/codenomad-opencode-plugin
+npm notice version: 0.18.0
+npm notice filename: codenomad-codenomad-opencode-plugin-0.18.0.tgz
+npm notice package size: 11.4 kB
+npm notice unpacked size: 37.7 kB
+npm notice shasum: c397e2dd569118e51918611e8030ec20c51da2c2
+npm notice integrity: sha512-32ZakdAbJOE3w[...]W4N9ucEOCDjxA==
+npm notice total files: 8
+npm notice
+[package-opencode-plugin] Packed /Users/alexshapiro/starworld/CodeNomad/packages/server/dist/opencode-plugin/codenomad-opencode-plugin.tgz
+[build-stamp] 6956ed4f (uncommitted changes) built 2026-12-04T20:48:28.731Z -> /Users/alexshapiro/starworld/CodeNomad/packages/server/build-stamp.json
+build exit: 

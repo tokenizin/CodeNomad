@@ -13,6 +13,7 @@ import { getGroqModels, probeGroqModels, transformGroqModels } from "./groq"
 import { getLongCatModels, transformLongCatModels } from "./longcat"
 import { getVercelModels, probeVercelModels, transformVercelModels } from "./vercel"
 import { getXaiModels, probeXaiModels, transformXaiModels } from "./xai"
+import { getOpencodeModels, probeOpencodeModels, transformOpencodeModels } from "./opencode"
 
 /**
  * Coverage for the seven providers added in TASK-2026-11-20-001.
@@ -95,6 +96,24 @@ const FIXTURE: CatalogFile = {
       "grok-2-image": { name: "Grok 2 Image", modalities: { input: ["text"], output: ["image"] } },
     },
   },
+  opencode: {
+    models: {
+      "gpt-5.6-terra": {
+        name: "GPT-5.6 Terra",
+        limit: { context: 1000000, output: 64000 },
+        cost: { input: 0, output: 0 },
+        tool_call: true,
+        reasoning: true,
+        attachment: true,
+      },
+      "claude-opus-4.7": {
+        name: "Claude Opus 4.7",
+        limit: { context: 1000000, output: 64000 },
+        tool_call: true,
+        reasoning: true,
+      },
+    },
+  },
 }
 
 interface ProviderCase {
@@ -161,6 +180,14 @@ const CASES: ProviderCase[] = [
     probe: () => probeXaiModels(""),
     expectTools: true,
   },
+  {
+    id: "opencode",
+    get: getOpencodeModels,
+    transform: transformOpencodeModels,
+    expectedCount: 2,
+    probe: () => probeOpencodeModels(""),
+    expectTools: true,
+  },
 ]
 
 let dir: string
@@ -208,10 +235,12 @@ describe("provider registry", () => {
       "mlx",
       "mlx-deepseek",
       "ollama",
+      "opencode",
     ]) {
       assert.ok(ids.includes(id), `${id} disappeared`)
     }
-    assert.equal(ids.length, 19)
+    // 20 pre-existing (incl. ollama-cloud + the seven catalog providers) + opencode.
+    assert.equal(ids.length, 21)
   })
 })
 

@@ -31,6 +31,7 @@ import { getGroqModels, probeGroqModels, transformGroqModels } from "./providers
 import { getLongCatModels, transformLongCatModels } from "./providers/longcat"
 import { getVercelModels, probeVercelModels, transformVercelModels } from "./providers/vercel"
 import { getXaiModels, probeXaiModels, transformXaiModels } from "./providers/xai"
+import { getOpencodeModels, probeOpencodeModels, transformOpencodeModels } from "./providers/opencode"
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -124,6 +125,9 @@ const PROVIDER_CONFIGS: ProviderConfig[] = [
   { id: "longcat", name: "LongCat", enabled: true },
   { id: "vercel", name: "Vercel AI Gateway", enabled: true },
   { id: "xai", name: "xAI (Grok)", enabled: true },
+  // SCR-2026-12-05-001: OpenCode-hosted inference (`source:"api"`). Catalog is
+  // the model list; live /models is an availability probe only (TECH_NOTES §2 Q1).
+  { id: "opencode", name: "OpenCode", enabled: true },
 ]
 
 const log = createLogger({ component: "model-sync" })
@@ -670,6 +674,12 @@ async function fetchProviderModels(
         const probe = await probeXaiModels()
         if (probe.error) warnings.push(probe.error)
         models = transformXaiModels(getXaiModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+        break
+      }
+      case "opencode": {
+        const probe = await probeOpencodeModels()
+        if (probe.error) warnings.push(probe.error)
+        models = transformOpencodeModels(getOpencodeModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
         break
       }
       default:
