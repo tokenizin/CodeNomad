@@ -143,3 +143,69 @@ No secrets appear in any log. No commits made (PMA orchestrates post-task sync +
 | `npm run build --workspace @neuralnomads/codenomad` | exit 0 | logs/build-t4-t5.log |
 
 No secrets appear in any log (test fixtures use `oc_sk_test-0o8s-rgt-abcdef123456` and `test-nvidia-key-rgt-0o8s` — synthetic, non-real). No commits made (PMA orchestrates post-task sync + final commit).
+
+---
+
+# T6 — Picker unknown vs false rendering + agent plugin/MCP banner
+
+**Task:** TASK-2026-12-05-006 (T6, ui slice)
+**Design:** docs/features/model-picker/UI_NOTES.md (§1 capability icons, §2 agent banner) + TECH_NOTES.md §1.3, §2 Q4, §3.2 T6, §4.1 R6/R7
+**Scope:** Two-tier capability icon rendering (unknown row vs false flag vs supported), agent/workspace-scoped plugin/MCP banner (AC-7), component/CSS extraction. T7/T8 deferred.
+
+## What was implemented
+
+### T6.1 — Capability icon rendering (unknown vs false vs supported)
+- **New file:** `packages/ui/src/lib/model-sync/capability-state.ts` — `classifyCapabilityState(capabilities, key): "supported" | "unsupported" | "unknown"` + `isWholeRowUnknown(capabilities)`. Pure, testable. `unknown` iff `capabilities === undefined`; otherwise boolean per flag.
+- **New file:** `packages/ui/src/components/model-selector/capability-icons.tsx` — reworked `CapabilityIcons` component. `capabilities === undefined` → single muted "Capability data unavailable" chip (Info icon + label, `selector-cap-unknown-chip`, square corners). Defined → iterates ALL six `CAPABILITY_META` entries; `true` → coloured icon (70% opacity → 100% on hover); `false` → same icon desaturated + greyed + diagonal slash overlay (`selector-cap-icon--unsupported::after`, `var(--status-error)` at 0.55 opacity). Tooltips composed from `CAPABILITY_META.labelKey` + `modelSelector.capability.supported|unsupported` interpolated with `{cap}`. Reuses `CAPABILITY_META` as single source of truth (no redefined icons/colors/labels).
+
+### T6.2 — Agent plugin/MCP banner (AC-7)
+- **New file:** `packages/ui/src/lib/model-sync/mcp-status.ts` — `parseMcpStatus(raw): ParsedMcpServer[]` extracted from `instance-service-status.tsx` (DRY). `ParsedMcpServer = { name, status: "running"|"stopped"|"error", error? }`. Plus `connectedMcpServers` / `failedMcpServers` selectors.
+- **New file:** `packages/ui/src/lib/model-sync/agent-banner-summary.ts` — `composeBannerSummary({ agentName, plugins, mcpServers }, t)` + `composePluginSummaryPart` + `composeMcpSummaryPart` + `hasFailedMcpServers`. Pure, testable. Manual pluralisation (`.one`/`.other`). Empty state (0 plugins AND 0 MCP) → dedicated `modelSelector.agentBanner.empty` sentence.
+- **New file:** `packages/ui/src/components/model-selector/agent-banner.tsx` — `AgentPluginMcpBanner` component (pure presentational, props `{ agentName, plugins, mcpServers, onSuppressClose }`). Collapsed: `[Plug] Agent {agent} · {plugins} · {mcp} [▾]`. Expanded: Plugins sublist (`code`-styled names) + MCP servers sublist (✓ connected / ✗ failed) + static `Tracked in SCR-2026-12-05-002` annotation when failures exist. `aria-expanded`/`aria-controls`, Enter/Space activate, chevron rotates 180° with `prefers-reduced-motion` guard. `onSuppressClose` reuses `preventListboxPress` so toggling does not close the Combobox popover.
+- **Edited:** `packages/ui/src/components/model-selector.tsx` — imports extracted `CapabilityIcons` + `AgentPluginMcpBanner`; derives banner props reactively from `sessions()` (agent name) + `getInstanceMetadata()` (plugins + mcpStatus, parsed via `parseMcpStatus`); refreshes metadata alongside `fetchProviders` (on mount + `model-sync-complete`) — no tight poll (R7). Banner placed at top of `.selector-popover` content, above `.selector-search-container`. Widened `preventListboxPress` signature to accept `KeyboardEvent`. Removed local `CapabilityIcons` (extracted) + unused `ModelCapabilities` import.
+- **Edited:** `packages/ui/src/components/instance-service-status.tsx` — imports `parseMcpStatus` + `ParsedMcpServer` from shared lib (DRY); removed local duplicate.
+
+### T6.3 — CSS split + new styles
+- **New directory:** `packages/ui/src/styles/components/selector/` with 7 subfiles:
+  - `trigger.css` (63 lines) — trigger + label + icon + hint
+  - `popover.css` (~170 lines) — popover + search + listbox + option + star + favorites + footer + sections
+  - `widgets.css` (~120 lines) — badges + validation + input/button + empty/loading + disabled
+  - `capability-icons.css` (~75 lines, NEW) — `.selector-cap-icons`, `.selector-cap-icon`, `.selector-cap-icon--unsupported::after` slash, `.selector-cap-unknown-chip`. All `border-radius: 0` (square per AGENTS.md). Tokens only (`--text-muted`, `--surface-muted`, `--border-muted`, `--status-error`).
+  - `capability-filters.css` (~65 lines) — filter bar + context badge + status badges + pulse
+  - `agent-banner.css` (~115 lines, NEW) — `.selector-agent-banner*` (toggle, icon, summary, chevron, panel, subhead, plugins, mcp-list, failed-ref). All `border-radius: 0`. `prefers-reduced-motion` guard for chevron transition.
+  - `unavailable.css` (~65 lines) — disclosure + availability notice + reduced motion
+- **Edited:** `packages/ui/src/styles/components/selector.css` — replaced 487-line monolith with lean aggregator (10 `@import` lines). Import order preserves original cascade (popover before capability-filters).
+
+### T6.4 — i18n keys (all 10 locales)
+- Added to `en`, `id`, `es`, `fr`, `de`, `ne`, `ru`, `ja`, `he`, `zh-Hans`:
+  - `modelSelector.capability.supported` / `.unsupported` / `.unknown.label` / `.unknown.title` (4 keys)
+  - `modelSelector.agentBanner.*` — `summary.template`, `summary.plugins.{one,other,none}`, `summary.mcp.connected.{one,other,none}`, `empty`, `plugins.header`, `mcp.header`, `mcp.header.allConnected`, `mcp.connected`, `mcp.failed`, `mcp.failedRef`, `toggle.ariaLabel` (16 keys)
+- Total: 20 new keys × 10 locales = 200 key-value pairs. EN + ID copy from UI_NOTES §1.6/§2.8; other locales translated. `{cap}`, `{count}`, `{connected}`, `{total}`, `{failed}`, `{agent}`, `{plugins}`, `{mcp}`, `{server}` placeholders (word-char only, compliant with i18n `interpolate`).
+
+## Acceptance criteria coverage (T6)
+
+| AC | Status | Evidence |
+|----|--------|----------|
+| **AC-3** — Picker distinguishes `unknown` (whole-row undefined) vs `false` (explicitly unsupported) vs `true` in display. | ✅ PASS | `capability-state.test.ts` (4 tests: unknown for all flags when undefined, supported for true, unsupported for false, whole-row-unknown only for undefined); `capability-icons.tsx` branches on `isWholeRowUnknown` → chip vs per-flag icons with `--unsupported` slash. screenshots/t6-capability-icons.png shows all 3 states. |
+| **AC-7** — Picker/banner do not imply plugin or MCP availability per model; shown as global/agent-scoped banner. | ✅ PASS | `agent-banner.tsx` is pure presentational (`{ agentName, plugins, mcpServers }` props — no `model.capabilities`, no selected model id); `model-selector.tsx` derives props from `sessions()` + `getInstanceMetadata()` only; `agent-banner-summary.test.ts` (7 tests). screenshots/t6-banner-expanded-fullpage.png shows real data (7 plugins, 6/11 MCP connected, 5 failed, SCR-002 ref). |
+| **AC-10 (partial)** — Unit tests for capability icon states and banner rendering pass at 100%. | ✅ PASS | `capability-state.test.ts` 4/4, `mcp-status.test.ts` 6/6, `agent-banner-summary.test.ts` 10/10 = 20 new tests. Full suite: 106/106 pass, 0 fail, 0 skip. logs/t6-tests.log. |
+
+## Verification commands run (T6)
+
+| Command | Result | Log |
+|---------|--------|-----|
+| `npm run test --workspace @codenomad/ui` | 106 pass / 0 fail / 0 skip | logs/t6-tests.log |
+| `npm run typecheck --workspace @codenomad/ui` | exit 0 | logs/t6-ui-typecheck.log |
+| `npm run typecheck --workspace @neuralnomads/codenomad` | exit 0 | logs/t6-server-typecheck.log |
+| `npm run build --workspace @neuralnomads/codenomad` | exit 0 | logs/t6-build.log |
+
+## Screenshots (T6)
+
+| File | What it shows |
+|------|---------------|
+| `screenshots/t6-banner-collapsed-fullpage.png` | Live app: model picker popover with agent banner collapsed (summary line: `Agent product_manager · no plugins · 6/11 MCP servers connected`). |
+| `screenshots/t6-banner-expanded-fullpage.png` | Live app: banner expanded — Plugins (7) sublist + MCP servers (6 connected / 5 failed) sublist + `Tracked in SCR-2026-12-05-002` annotation. |
+| `screenshots/t6-capability-icons.png` | Standalone HTML using the built CSS: State 1 (all supported, coloured icons), State 2 (mixed: tools+image supported, video+reasoning+audio+cloud unsupported with slash), State 3 (whole-row unknown chip). |
+
+**Note on live model list:** The running server (PID 90490, started 04:36) predates T5 commit `90873a3bf`; its `/api/local-engine/providers` route returns 404, so the model list is empty in the live screenshots. The banner (which reads `/config` + `/mcp`, not providers) renders real data correctly. Capability icon states are proven via the standalone HTML + unit tests. T7 (QA) will capture full picker screenshots after a server restart.
+

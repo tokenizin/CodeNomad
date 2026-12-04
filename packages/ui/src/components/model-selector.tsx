@@ -1,9 +1,15 @@
 import { Combobox } from "@kobalte/core/combobox"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { providers, fetchProviders } from "../stores/sessions"
+import { providers, fetchProviders, sessions } from "../stores/sessions"
 import { ChevronDown, PlugZap, Star, Cpu, Image, Video, Brain, Music, Cloud, Gift, AlertCircle, AlertTriangle, CheckCircle, Lock, Zap, Eye, Mic, Globe, Info } from "lucide-solid"
-import type { Model, ModelCapabilities, ModelStatus } from "../types/session"
+import type { Model, ModelStatus } from "../types/session"
 import { useI18n } from "../lib/i18n"
+import { CapabilityIcons } from "./model-selector/capability-icons.tsx"
+import { AgentPluginMcpBanner } from "./model-selector/agent-banner.tsx"
+import { parseMcpStatus } from "../lib/model-sync/mcp-status"
+import { getInstanceMetadata } from "../stores/instance-metadata"
+import { loadInstanceMetadata } from "../lib/hooks/use-instance-metadata"
+import { instances } from "../stores/instances"
 import {
   DISCLOSURE_KEYS,
   disclosureKey,
@@ -52,31 +58,8 @@ type PickerOption = FlatModel | ProviderHeaderOption
 
 const isProviderHeaderOption = (option: PickerOption): option is ProviderHeaderOption => "type" in option && option.type === "header"
 
-// Capability icon components
-function CapabilityIcons({ capabilities }: { capabilities?: ModelCapabilities }) {
-  if (!capabilities) return null
-  
-  const icons = [
-    { condition: capabilities.tools, icon: Cpu, title: "Tools", color: "text-blue-400" },
-    { condition: capabilities.image, icon: Image, title: "Vision", color: "text-green-400" },
-    { condition: capabilities.video, icon: Video, title: "Video", color: "text-purple-400" },
-    { condition: capabilities.reasoning, icon: Brain, title: "Reasoning", color: "text-orange-400" },
-    { condition: capabilities.audio, icon: Music, title: "Audio", color: "text-pink-400" },
-    { condition: capabilities.cloud, icon: Cloud, title: "Cloud", color: "text-cyan-400" },
-  ].filter((i) => i.condition)
-  
-  if (icons.length === 0) return null
-  
-  return (
-    <div class="flex items-center gap-1 ml-2">
-      {icons.map((item, idx) => (
-        <div class="relative" title={item.title} {...{ key: idx }}>
-          <item.icon class="w-3.5 h-3.5 opacity-70 hover:opacity-100 transition-opacity" style={{ color: item.color }} />
-        </div>
-      ))}
-    </div>
-  )
-}
+// CapabilityIcons + AgentPluginMcpBanner are extracted into ./model-selector/
+// (SCR-2026-12-05-001 T6 — two-tier unknown/false rendering + agent banner).
 
 // Status badge component
 function StatusBadge({ status, errorDetails }: { status?: ModelStatus; errorDetails?: string }) {
@@ -121,6 +104,22 @@ function formatContextWindow(limit?: { context?: number; input?: number; output?
 export default function ModelSelector(props: ModelSelectorProps) {
   const { t } = useI18n()
   const instanceProviders = () => providers().get(props.instanceId) || []
+
+  // SCR-2026-12-05-001 T6 (AC-7): agent/workspace-scoped banner reads agent
+  // name + plugin/MCP state from the session + instance metadata stores —
+  // never from model state (no model.capabilities, no selected model id).
+  // Re-derives reactively when the metadata store updates; refreshed on
+  // provider fetch (see effects below), not a tight poll (R7).
+  const agentName = createMemo(
+    () => sessions().get(props.instanceId)?.get(props.sessionId)?.agent ?? "",
+  )
+  const bannerPlugins = createMemo(
+    () => getInstanceMetadata(props.instanceId)?.plugins ?? [],
+  )
+  const bannerMcpServers = createMemo(() =>
+    parseMcpStatus(getInstanceMetadata(props.instanceId)?.mcpStatus),
+  )
+
   const [isOpen, setIsOpen] = createSignal(false)
   const [manualAll, setManualAll] = createSignal(false)
   const [explicitFavorites, setExplicitFavorites] = createSignal(false)
@@ -156,12 +155,26 @@ export default function ModelSelector(props: ModelSelectorProps) {
     if (instanceProviders().length === 0) {
       fetchProviders(props.instanceId).catch((error) => log.error("Failed to fetch providers", error))
     }
+    // T6 (AC-7, R7): refresh agent/workspace metadata (plugins + MCP) on the
+    // same cadence as provider fetch — no tight poll.
+    const instance = instances().get(props.instanceId)
+    if (instance) {
+      loadInstanceMetadata(instance, { force: true }).catch((error) =>
+        log.error("Failed to refresh instance metadata for banner", error),
+      )
+    }
   })
 
   // Re-fetch providers when model sync completes so capability icons appear
   const handleSyncComplete = () => {
     setTimeout(() => {
       fetchProviders(props.instanceId).catch((error) => log.error("Failed to re-fetch providers after sync", error))
+      const instance = instances().get(props.instanceId)
+      if (instance) {
+        loadInstanceMetadata(instance, { force: true }).catch((error) =>
+          log.error("Failed to refresh instance metadata after sync", error),
+        )
+      }
     }, 500)
   }
   window.addEventListener("model-sync-complete", handleSyncComplete)
@@ -415,7 +428,7 @@ export default function ModelSelector(props: ModelSelectorProps) {
     }
   }
 
-  const preventListboxPress = (event: PointerEvent | MouseEvent) => {
+  const preventListboxPress = (event: PointerEvent | MouseEvent | KeyboardEvent) => {
     event.preventDefault()
     event.stopImmediatePropagation?.()
     event.stopPropagation()
@@ -586,6 +599,14 @@ export default function ModelSelector(props: ModelSelectorProps) {
 
         <Combobox.Portal>
           <Combobox.Content class="selector-popover">
+            {/* T6 (AC-7): agent/workspace-scoped banner — reads agent + plugin
+                + MCP state, never model state. Informational only (R7). */}
+            <AgentPluginMcpBanner
+              agentName={agentName()}
+              plugins={bannerPlugins()}
+              mcpServers={bannerMcpServers()}
+              onSuppressClose={preventListboxPress}
+            />
             <div class="selector-search-container">
               <div class="selector-input-group">
                 <Combobox.Input

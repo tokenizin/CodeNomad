@@ -1,9 +1,10 @@
 import { For, Show, createMemo, createSignal, type Component } from "solid-js"
 import Switch from "@suid/material/Switch"
-import type { Instance, RawMcpStatus } from "../types/instance"
+import type { Instance } from "../types/instance"
 import { useOptionalInstanceMetadataContext } from "../lib/contexts/instance-metadata-context"
 import { useI18n } from "../lib/i18n"
 import { getLogger } from "../lib/logger"
+import { parseMcpStatus, type ParsedMcpServer } from "../lib/model-sync/mcp-status"
 
 const log = getLogger("session")
 
@@ -14,32 +15,6 @@ interface InstanceServiceStatusProps {
   showSectionHeadings?: boolean
   class?: string
   initialInstance?: Instance
-}
-
-type ParsedMcpStatus = {
-  name: string
-  status: "running" | "stopped" | "error"
-  error?: string
-}
-
-function parseMcpStatus(status?: RawMcpStatus): ParsedMcpStatus[] {
-  if (!status || typeof status !== "object") return []
-  const result: ParsedMcpStatus[] = []
-  for (const [name, value] of Object.entries(status)) {
-    if (!value || typeof value !== "object") continue
-    const rawStatus = (value as { status?: string }).status
-    if (!rawStatus) continue
-    let mapped: ParsedMcpStatus["status"]
-    if (rawStatus === "connected") mapped = "running"
-    else if (rawStatus === "failed") mapped = "error"
-    else mapped = "stopped"
-    result.push({
-      name,
-      status: mapped,
-      error: typeof (value as { error?: unknown }).error === "string" ? (value as { error?: string }).error : undefined,
-    })
-  }
-  return result
 }
 
 const InstanceServiceStatus: Component<InstanceServiceStatusProps> = (props) => {

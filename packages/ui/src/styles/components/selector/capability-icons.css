@@ -1,0 +1,72 @@
+/* Capability icon states — SCR-2026-12-05-001 §1.2 (two-tier: unknown row vs false flag).
+   Square corners per AGENTS.md. Tokens only — no new CSS variables. */
+
+.selector-cap-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+}
+
+/* Per-flag icon wrapper. Supported icons ramp opacity on hover; unsupported
+   icons are fixed (the slash is a state marker, not interactive — §1.5). */
+.selector-cap-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0;
+}
+
+.selector-cap-icon svg {
+  border-radius: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.selector-cap-icon:not(.selector-cap-icon--unsupported):hover svg {
+  opacity: 1 !important;
+}
+
+/* Explicitly unsupported (capabilities[key] === false): same icon shape,
+   desaturated + greyed, with a diagonal slash overlay via ::after. */
+.selector-cap-icon--unsupported {
+  color: var(--text-muted);
+}
+
+.selector-cap-icon--unsupported::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 120%;
+  height: 1px;
+  background: var(--status-error);
+  opacity: 0.55;
+  transform: rotate(-45deg);
+  transform-origin: center;
+  border-radius: 0;
+}
+
+/* Whole-row unknown (capabilities === undefined): single muted chip replacing
+   the icon row. Never combined with per-flag icons on the same row. */
+.selector-cap-unknown-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 0;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-muted);
+  color: var(--text-muted);
+  font-size: 10px;
+  line-height: 1;
+  margin-left: 8px;
+}
+
+.selector-cap-unknown-chip svg {
+  border-radius: 0;
+  flex-shrink: 0;
+}
+
+.selector-cap-unknown-chip-label {
+  white-space: nowrap;
+}
