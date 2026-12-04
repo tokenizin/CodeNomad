@@ -1,4 +1,11 @@
-import type { ModelCapabilities, ModelStatus } from "../../../ui/src/types/session"
+import type { ModelAvailability, ModelCapabilities, ModelStatus } from "../../../ui/src/types/session"
+import {
+  availabilityFromLegacy,
+  blocking,
+  emptyAvailability,
+  resolveAvailability,
+} from "../../../ui/src/lib/model-sync/availability"
+import { normalizeAvailability, type AvailabilityHeaders } from "./availability"
 import { fetchOpenRouterModels, transformOpenRouterModels } from "./providers/openrouter"
 import { getAnthropicModels, transformAnthropicModels } from "./providers/anthropic"
 import { getGoogleModels, transformGoogleModels } from "./providers/google"
@@ -41,6 +48,40 @@ export interface SyncedModel {
   lastTested: number
   errorDetails?: string
   source: "config" | "live" | "merged"
+  /** Canonical gating record. Legacy `status` is mirrored, not re-interpreted. */
+  availability?: ModelAvailability
+}
+
+/** Input shape shared by the model-test results and the configured-model merge. */
+interface AvailabilityCarrier {
+  status?: ModelStatus
+  errorDetails?: string
+  availability?: ModelAvailability
+  statusCode?: number
+  headers?: AvailabilityHeaders
+  testedAt?: number
+}
+
+/**
+ * Derive the availability record for one probe result. An explicit record
+ * wins; raw 429/402 headers run through the T2 normalizer; otherwise the legacy
+ * status/details bridge (T1) keeps pre-existing rows gating without a
+ * migration. The legacy status literal is never rewritten here (SCR §3.2).
+ */
+function availabilityForResult(result: AvailabilityCarrier, checkedAt: number): ModelAvailability {
+  if (result.availability) return result.availability
+  if (result.statusCode != null || result.headers) {
+    const normalized = normalizeAvailability({
+      statusCode: result.statusCode,
+      headers: result.headers,
+      checkedAt,
+    })
+    if (normalized.reason !== null || normalized.status === "available") return normalized
+  }
+  return availabilityFromLegacy(
+    { status: result.status, errorDetails: result.errorDetails },
+    checkedAt,
+  )
 }
 
 export interface ModelSyncResult {
@@ -87,12 +128,21 @@ const PROVIDER_CONFIGS: ProviderConfig[] = [
 
 const log = createLogger({ component: "model-sync" })
 
+/**
+ * CodeNomad state root. `HOME` is honoured explicitly so tests (and alternate
+ * configs) can redirect cache/config files; `homedir()` alone ignores HOME
+ * under Bun and would write into the real user home during unit tests.
+ */
+function configHome(): string {
+  return process.env.HOME || homedir()
+}
+
 // Cache for model sync results
 let syncCache: Map<string, { data: ModelSyncResult; timestamp: number }> = new Map()
 const CACHE_TTL = 5 * 60 * 1000 // 5 minutes
 
 // File-based persistence path
-const SYNC_CACHE_FILE = join(homedir(), ".config", "codenomad", "model-sync-cache.json")
+const SYNC_CACHE_FILE = join(configHome(), ".config", "codenomad", "model-sync-cache.json")
 
 function getCachedSync(providerId: string): ModelSyncResult | null {
   const cached = syncCache.get(providerId)
@@ -110,7 +160,7 @@ function setCachedSync(providerId: string, data: ModelSyncResult): void {
 // Persist sync cache to file so it survives server restarts
 function persistSyncCache(): void {
   try {
-    const dir = join(homedir(), ".config", "codenomad")
+    const dir = join(configHome(), ".config", "codenomad")
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
     const serialized: Record<string, { data: ModelSyncResult; timestamp: number }> = {}
@@ -140,7 +190,7 @@ function loadSyncCacheFromFile(): void {
 
 // Models the provider said don't exist (404/410). Kept in their own file so
 // a re-sync from a static provider list doesn't bring them back.
-const REMOVED_MODELS_FILE = join(homedir(), ".config", "codenomad", "model-sync-removed.json")
+const REMOVED_MODELS_FILE = join(configHome(), ".config", "codenomad", "model-sync-removed.json")
 const removedModels = new Map<string, { reason: string; removedAt: number }>()
 
 function loadRemovedModels(): void {
@@ -155,7 +205,7 @@ function loadRemovedModels(): void {
 
 function persistRemovedModels(): void {
   try {
-    const dir = join(homedir(), ".config", "codenomad")
+    const dir = join(configHome(), ".config", "codenomad")
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
     writeFileSync(REMOVED_MODELS_FILE, JSON.stringify(Object.fromEntries(removedModels), null, 2), "utf-8")
     log.info(`Saved ${removedModels.size} removed model(s) to ${REMOVED_MODELS_FILE}`)
@@ -166,7 +216,7 @@ function persistRemovedModels(): void {
 
 /** Where this server process reads and writes model-sync state */
 export function getModelSyncPaths() {
-  return { home: homedir(), cacheFile: SYNC_CACHE_FILE, removedFile: REMOVED_MODELS_FILE, pid: process.pid }
+  return { home: configHome(), cacheFile: SYNC_CACHE_FILE, removedFile: REMOVED_MODELS_FILE, pid: process.pid }
 }
 
 export function getRemovedModels(): Array<{ key: string; reason: string; removedAt: number }> {
@@ -189,7 +239,7 @@ const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 export function findOpencodeJson(): string | null {
   const searchDirs = [
     process.cwd(),
-    join(homedir(), "starworld"),
+    join(configHome(), "starworld"),
     // From compiled JS: dist/model-sync/service.js → go up 5 levels to starworld root
     join(MODULE_DIR, "..", "..", "..", "..", ".."),
     join(MODULE_DIR, "..", "..", "..", "..", "..", ".."),
@@ -201,6 +251,87 @@ export function findOpencodeJson(): string | null {
   return null
 }
 
+// D-6: when OpenCode's config parser rejects the additive `availability`
+// field, the marker lives in this sidecar file instead. Both locations are
+// kept reconciled by persistSyncedModelsToConfig().
+export const MODEL_AVAILABILITY_FILE = join(
+  configHome(), ".config", "codenomad", "model-availability.json",
+)
+
+export interface OpenCodeConfigParserGate {
+  /** True when the candidate opencode.json is accepted by OpenCode's parser. */
+  accepts(configJson: string): boolean
+}
+
+/**
+ * Default gate: OpenCode tolerates unknown keys inside model entries, so an
+ * additive `availability` object parses as long as its shape is the shared
+ * ModelAvailability record. Invalid shapes are rejected and trigger the D-6
+ * fallback rather than writing a field OpenCode cannot read.
+ */
+export const openCodeConfigParserGate: OpenCodeConfigParserGate = {
+  accepts(configJson: string): boolean {
+    try {
+      const parsed = JSON.parse(configJson) as {
+        provider?: Record<string, { models?: Record<string, { availability?: unknown }> }>
+      }
+      for (const provider of Object.values(parsed.provider ?? {})) {
+        for (const model of Object.values(provider.models ?? {})) {
+          const raw = model.availability
+          if (raw == null) continue
+          if (typeof raw !== "object" || Array.isArray(raw)) return false
+          const record = raw as Record<string, unknown>
+          if (!["available", "unavailable", "unknown"].includes(String(record.status))) return false
+          if (record.reason !== null && typeof record.reason !== "string") return false
+          if (record.checkedAt !== undefined && typeof record.checkedAt !== "number") return false
+          if (record.availableAt != null && typeof record.availableAt !== "number") return false
+        }
+      }
+      return true
+    } catch {
+      return false
+    }
+  },
+}
+
+/**
+ * Parser-fixture proof for AV-AC-10: a representative opencode.json carrying
+ * the additive field must be accepted by the gate before the config slice
+ * closes; a rejecting gate drives the sidecar fallback path.
+ */
+export function validateAvailabilityConfigFixture(gate: OpenCodeConfigParserGate = openCodeConfigParserGate): boolean {
+  const fixture = {
+    $schema: "https://opencode.ai/config.json",
+    provider: {
+      fixture: {
+        models: {
+          "fixture/model": {
+            name: "Fixture",
+            availability: {
+              status: "unavailable",
+              reason: "rate_limited",
+              availableAt: 1_800_000_120_000,
+              retryAfterMs: 120_000,
+              remainingCredits: null,
+              checkedAt: 1_800_000_000_000,
+              source: "response_429",
+            },
+          },
+        },
+      },
+    },
+  }
+  return gate.accepts(JSON.stringify(fixture))
+}
+
+function writeModelAvailabilityFallback(map: Record<string, ModelAvailability>): string {
+  const dir = join(configHome(), ".config", "codenomad")
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  const payload = { version: 1, availability: map }
+  writeFileSync(MODEL_AVAILABILITY_FILE, JSON.stringify(payload, null, 2), "utf-8")
+  return MODEL_AVAILABILITY_FILE
+}
+
 /**
  * Persist synced models back to opencode.json so that OpenCode / NomadWorks
  * agents pick up the latest model lists, context limits, and capabilities.
@@ -210,7 +341,16 @@ export function findOpencodeJson(): string | null {
  *  - Existing models get updated limits and capability flags
  *  - Models that were removed from the provider are left untouched (safe merge)
  */
-export function persistSyncedModelsToConfig(): { updated: number; added: number; path: string } {
+export function persistSyncedModelsToConfig(
+  options: { parserGate?: OpenCodeConfigParserGate } = {},
+): {
+  updated: number
+  added: number
+  path: string
+  availabilityLocation: "opencode.json" | "model-availability.json"
+  parserAccepted: boolean
+} {
+  const parserGate = options.parserGate ?? openCodeConfigParserGate
   const configPath = findOpencodeJson()
   if (!configPath) {
     throw new Error("opencode.json not found — cannot persist synced models")
@@ -226,6 +366,8 @@ export function persistSyncedModelsToConfig(): { updated: number; added: number;
         attachment?: boolean
         limit?: { context?: number; output?: number; input?: number }
         cost?: { input?: number; output?: number }
+        availability?: ModelAvailability
+        [key: string]: unknown
       }>
       [key: string]: unknown
     }>
@@ -237,6 +379,7 @@ export function persistSyncedModelsToConfig(): { updated: number; added: number;
 
   let added = 0
   let updated = 0
+  const availabilityMap: Record<string, ModelAvailability> = {}
 
   for (const result of getCachedSyncResults()) {
     const providerId = result.providerId
@@ -254,8 +397,9 @@ export function persistSyncedModelsToConfig(): { updated: number; added: number;
     for (const synced of result.models) {
       const existing = modelsMap[synced.id]
       const cap = synced.capabilities
+      const marker = synced.availability && blocking(synced.availability) ? synced.availability : null
 
-      const modelEntry = {
+      const modelEntry: Record<string, unknown> = {
         name: synced.name,
         tool_call: cap?.tools ?? existing?.tool_call ?? false,
         reasoning: cap?.reasoning ?? existing?.reasoning ?? false,
@@ -274,19 +418,44 @@ export function persistSyncedModelsToConfig(): { updated: number; added: number;
             : {}),
       }
 
-      if (!existing) {
-        modelsMap[synced.id] = modelEntry
-        added++
+      // D-1/D-6: additive marker only. A recovered model loses the marker but
+      // keeps its entry; `...existing` preserves every other field verbatim.
+      const merged: Record<string, unknown> = { ...existing, ...modelEntry }
+      if (marker) {
+        merged.availability = marker
+        availabilityMap[`${providerId}/${synced.id}`] = marker
       } else {
-        // Update existing entry — preserve any extra fields, update known ones
-        modelsMap[synced.id] = { ...existing, ...modelEntry }
-        updated++
+        delete merged.availability
       }
+
+      modelsMap[synced.id] = merged as (typeof modelsMap)[string]
+      if (existing) updated++
+      else added++
     }
   }
 
-  writeFileSync(configPath, JSON.stringify(config, null, 2), "utf-8")
-  return { updated, added, path: configPath }
+  const candidateJson = JSON.stringify(config, null, 2)
+  const parserAccepted = parserGate.accepts(candidateJson)
+  let serialized = candidateJson
+  if (!parserAccepted) {
+    // Keep opencode.json parseable; the sidecar file is now authoritative.
+    for (const provider of Object.values(config.provider ?? {})) {
+      for (const model of Object.values(provider.models ?? {})) {
+        delete (model as Record<string, unknown>).availability
+      }
+    }
+    serialized = JSON.stringify(config, null, 2)
+  }
+  writeFileSync(configPath, serialized, "utf-8")
+  writeModelAvailabilityFallback(availabilityMap)
+
+  return {
+    updated,
+    added,
+    path: configPath,
+    availabilityLocation: parserAccepted ? "opencode.json" : "model-availability.json",
+    parserAccepted,
+  }
 }
 
 /**
@@ -300,7 +469,19 @@ export function persistSyncedModelsToConfig(): { updated: number; added: number;
  * Sets `removed: true` on results whose model was removed.
  */
 export function applyModelTestResults(
-  results: Array<{ providerId: string; modelId: string; status: ModelStatus; errorDetails?: string; testedAt: number; gone?: boolean; removed?: boolean }>
+  results: Array<{
+    providerId: string
+    modelId: string
+    status: ModelStatus
+    errorDetails?: string
+    testedAt: number
+    gone?: boolean
+    removed?: boolean
+    /** Explicit availability record, or raw 429/402 headers to normalize. */
+    availability?: ModelAvailability
+    statusCode?: number
+    headers?: AvailabilityHeaders
+  }>
 ): { applied: number; removed: number } {
   const testedPerProvider = new Map<string, number>()
   const gonePerProvider = new Map<string, number>()
@@ -337,6 +518,9 @@ export function applyModelTestResults(
     model.status = result.status
     model.lastTested = result.testedAt
     model.errorDetails = result.status === "available" ? undefined : result.errorDetails
+    // T3: carry availability beside the unchanged legacy status. A 429 keeps
+    // status "unknown" but now carries reason "rate_limited" (AV-AC-9).
+    model.availability = availabilityForResult(result, result.testedAt)
     if (result.gone) {
       model.errorDetails = `${result.errorDetails} (every model from this provider failed this way; check its base URL)`
       result.errorDetails = model.errorDetails
@@ -509,6 +693,7 @@ export async function syncProviderModels(
     status?: ModelStatus
     lastTested?: number
     errorDetails?: string
+    availability?: ModelAvailability
   }>
 ): Promise<ModelSyncResult> {
   const cached = getCachedSync(providerId)
@@ -560,6 +745,8 @@ export async function syncProviderModels(
           lastTested: configured.lastTested || 0,
           errorDetails: configured.errorDetails,
           source: "merged",
+          // T3: never reset a blocked model to bare "unknown" on re-sync.
+          availability: resolveAvailability(undefined, configured, Date.now()),
         })
         updated++
       } else {
@@ -571,6 +758,8 @@ export async function syncProviderModels(
             status: previous.status || "unknown",
             lastTested: previous.lastTested || 0,
             errorDetails: previous.errorDetails,
+            // T3: previousMap is the other half of the re-sync preservation.
+            availability: resolveAvailability(undefined, previous, Date.now()),
           })
           updated++
         } else {
@@ -580,6 +769,8 @@ export async function syncProviderModels(
             status: "unknown",
             lastTested: 0,
             source: "live",
+            // No data is never unavailability (D-2 / AV-AC-8).
+            availability: liveModel.availability ?? emptyAvailability(Date.now()),
           })
           added++
         }
@@ -604,6 +795,7 @@ export async function syncProviderModels(
           },
           status: "error" as ModelStatus,
           errorDetails: "Model no longer available from provider",
+          availability: availabilityFromLegacy({ status: "error" }, Date.now()),
           source: "config",
           capabilities: configured.capabilities || ("unknown" as unknown as ModelCapabilities),
           lastTested: configured.lastTested ?? 0,
@@ -633,6 +825,7 @@ export async function syncProviderModels(
         providerId,
         status: "error" as ModelStatus,
         errorDetails: error instanceof Error ? error.message : String(error),
+        availability: availabilityFromLegacy({ status: "error" }, Date.now()),
         lastTested: Date.now(),
         source: "config",
       }) as SyncedModel),
@@ -657,6 +850,7 @@ export async function syncAllProviders(
       status?: ModelStatus
       lastTested?: number
       errorDetails?: string
+      availability?: ModelAvailability
     }>
   }>
 ): Promise<ModelSyncResult[]> {
@@ -684,6 +878,7 @@ export async function syncAllProviders(
           },
           status: "error" as ModelStatus,
           errorDetails: error instanceof Error ? error.message : String(error),
+          availability: availabilityFromLegacy({ status: "error" }, Date.now()),
           lastTested: Date.now(),
           source: "config" as const,
         })),

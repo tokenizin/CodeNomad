@@ -3,10 +3,12 @@ import {
   isSelectablePrimaryAgent,
   mapSdkSessionRetry,
   mapSdkSessionStatus,
+  type ModelAvailability,
   type Session,
   type SessionStatus,
 } from "../types/session"
 import type { Message } from "../types/message"
+import { availabilityFromCachedModel } from "../lib/model-sync/availability"
 import type { Session as SDKSession, SessionListResponse } from "@opencode-ai/sdk/v2/client"
 
 import { instances } from "./instances"
@@ -1080,7 +1082,13 @@ async function fetchProviders(instanceId: string): Promise<void> {
     if (!response.data) return
 
     // Fetch cached model sync results (capabilities, status) in parallel
-    let syncModelMap: Record<string, { capabilities: Record<string, boolean>; status: string; errorDetails?: string; lastTested: number }> = {}
+    let syncModelMap: Record<string, {
+      capabilities: Record<string, boolean>
+      status: string
+      errorDetails?: string
+      lastTested: number
+      availability?: ModelAvailability
+    }> = {}
     try {
       const syncResp = await fetch("/api/model-sync/cached")
       if (syncResp.ok) {
@@ -1110,6 +1118,8 @@ async function fetchProviders(instanceId: string): Promise<void> {
           status: syncEntry?.status as any,
           lastTested: syncEntry?.lastTested,
           errorDetails: syncEntry?.errorDetails,
+          // T6: carry the cache's availability record unchanged into Model.
+          availability: availabilityFromCachedModel(syncEntry),
         }
       }),
     }))

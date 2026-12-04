@@ -1,4 +1,5 @@
 import type { ModelCapabilities } from "../../../../ui/src/types/session"
+import type { OpenRouterKeyInfo } from "../availability"
 
 export interface OpenRouterModel {
   id: string
@@ -86,6 +87,51 @@ export async function fetchOpenRouterModels(apiKey?: string): Promise<OpenRouter
     return data.data
   } catch (error) {
     throw new Error(`Failed to fetch OpenRouter models: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+export interface OpenRouterKeyResponse {
+  data?: {
+    label?: string
+    usage?: number
+    limit?: number | null
+    is_free_tier?: boolean
+  }
+}
+
+/**
+ * Pure parse of GET /api/v1/key into the normalizer's key signal. A missing or
+ * malformed limit is "no data" (never treated as exhaustion), per SCR §4.1.
+ */
+export function parseOpenRouterKey(body: unknown): OpenRouterKeyInfo {
+  const data = (body as OpenRouterKeyResponse | null)?.data ?? {}
+  const limit = typeof data.limit === 'number' && Number.isFinite(data.limit) ? data.limit : null
+  const usage = typeof data.usage === 'number' && Number.isFinite(data.usage) ? data.usage : 0
+  const remainingCredits = limit == null ? null : Math.max(0, limit - usage)
+  const exhausted = remainingCredits !== null && remainingCredits <= 0
+  return {
+    remainingCredits,
+    exhausted,
+    quotaExhausted: exhausted && data.is_free_tier === true,
+  }
+}
+
+/** Best-effort key/credit read beside fetchOpenRouterModels (TASK T2). */
+export async function fetchOpenRouterKey(apiKey?: string): Promise<OpenRouterKeyInfo | null> {
+  if (!apiKey) return null
+  try {
+    const response = await fetch("https://openrouter.ai/api/v1/key", {
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) return null
+    return parseOpenRouterKey(await response.json())
+  } catch {
+    // Best-effort: absence of key data leaves the model selectable (D-2).
+    return null
   }
 }
 

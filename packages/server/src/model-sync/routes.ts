@@ -1,3 +1,4 @@
+import type { ModelAvailability } from "../../../ui/src/types/session"
 import { createLogger } from "../logger"
 import { syncAllProviders, syncProviderModels, clearSyncCache, getProviderConfigs, getCachedSyncResults, getCachedModelMap, persistSyncedModelsToConfig, applyModelTestResults, getRemovedModels, getModelSyncPaths } from "./service"
 import { testModel, testModelsBatch, type TestModelOptions, type ModelTestResult } from "./tester"
@@ -135,13 +136,21 @@ export async function handleGetCachedSync(): Promise<Response> {
   const results = getCachedSyncResults()
   const modelMap = getCachedModelMap()
   // Return both the per-provider results and a flat model lookup map
-  const flatMap: Record<string, { capabilities: Record<string, boolean>; status: string; errorDetails?: string; lastTested: number }> = {}
+  const flatMap: Record<string, {
+    capabilities: Record<string, boolean>
+    status: string
+    errorDetails?: string
+    lastTested: number
+    availability?: ModelAvailability
+  }> = {}
   for (const [key, model] of modelMap.entries()) {
     flatMap[key] = {
       capabilities: model.capabilities as unknown as Record<string, boolean>,
       status: model.status,
       errorDetails: model.errorDetails,
       lastTested: model.lastTested,
+      // T6: additive field — cache -> GET /api/model-sync/cached -> picker.
+      availability: model.availability,
     }
   }
   return Response.json({ results, modelMap: flatMap })

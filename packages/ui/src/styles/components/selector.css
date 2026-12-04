@@ -420,3 +420,68 @@
 .selector-capability-toggle-label {
   white-space: nowrap;
 }
+
+/* Temporarily-unavailable disclosure (SCR-2026-12-04-001, D-7).
+   Native <details> keeps it collapsed and keyboard accessible with no JS. */
+.selector-unavailable-disclosure {
+  @apply border-t;
+  border-color: var(--border-base);
+  background-color: var(--surface-base);
+}
+
+.selector-unavailable-summary {
+  @apply flex items-center gap-1 px-3 py-2 text-xs cursor-pointer outline-none;
+  color: var(--text-muted);
+}
+
+.selector-unavailable-summary:focus-visible {
+  @apply ring-2 ring-inset;
+  ring-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.selector-unavailable-list {
+  @apply max-h-40 overflow-auto px-3 pb-2;
+  list-style: none;
+}
+
+.selector-unavailable-row {
+  @apply flex flex-col gap-0.5 py-1.5;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border-base);
+}
+
+.selector-unavailable-label {
+  @apply text-xs;
+  color: var(--text-primary);
+}
+
+.selector-unavailable-meta {
+  @apply flex flex-wrap items-center gap-2 text-[11px];
+  color: var(--text-muted);
+}
+
+.selector-unavailable-reason,
+.selector-unavailable-credits {
+  @apply text-[11px];
+  color: var(--text-muted);
+}
+
+.selector-availability-notice {
+  @apply flex items-start gap-2 px-3 py-2 mt-1 text-xs border;
+  border-color: var(--status-warning, var(--border-base));
+  background-color: var(--message-warning-bg, var(--surface-secondary));
+  color: var(--text-primary);
+}
+
+.selector-availability-notice svg {
+  @apply flex-shrink-0 mt-0.5;
+  color: var(--status-warning, var(--text-muted));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selector-unavailable-summary,
+  .selector-unavailable-row {
+    transition: none;
+  }
+}
