@@ -487,7 +487,7 @@ export function createHttpServer(deps: HttpServerDeps) {
   registerGitGraphRoutes(app, { workspaceManager: deps.workspaceManager, logger: deps.logger.child({ component: "gitgraph" }) })
   registerModelSyncRoutes(app)
   registerAgentSessionRoutes(app, { dispatcher: agentSessionDispatcher, logger: deps.logger.child({ component: "agent-sessions" }) })
-  registerLocalEngineRoutes(app, { settings: deps.settings, workspaceManager: deps.workspaceManager })
+  registerLocalEngineRoutes(app, { settings: deps.settings, workspaceManager: deps.workspaceManager, starGuardJwtHandler: deps.starGuardJwtHandler })
   registerInstanceProxyRoutes(app, { workspaceManager: deps.workspaceManager, logger: proxyLogger, modelThrottle })
   app.get("/api/model-throttle/metrics", async (_request, reply) => {
     reply.send({ config: modelThrottle.getConfig(), metrics: modelThrottle.getMetrics() })

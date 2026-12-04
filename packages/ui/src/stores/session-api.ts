@@ -1079,12 +1079,15 @@ async function fetchProviders(instanceId: string): Promise<void> {
     return
   }
 
-  const rootClient = getRootClient(instanceId)
-
   try {
-    log.info(`[HTTP] GET /config.providers for instance ${instanceId}`)
-    const response = await rootClient.config.providers()
-    if (!response.data) return
+    // SCR-2026-12-05-001 (T5): fetch providers through the CodeNomad redacting
+    // wrapper (`GET /api/local-engine/providers`) instead of the raw engine SDK
+    // route, so the live `opencode` API key never reaches the browser for
+    // non-owner callers. Owners receive raw values; the wrapper preserves key
+    // presence (`hasKey`) so the UI can still show "configured".
+    log.info(`[HTTP] GET /api/local-engine/providers for instance ${instanceId}`)
+    const response = await serverApi.fetchEngineProviders(instanceId)
+    if (!response.providers) return
 
     // Fetch cached model sync results (capabilities, status) in parallel
     let syncModelMap: Record<string, {
@@ -1104,10 +1107,10 @@ async function fetchProviders(instanceId: string): Promise<void> {
       // Non-fatal — sync data is optional enhancement
     }
 
-    const providerList = response.data.providers.map((provider) => ({
+    const providerList = response.providers.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      defaultModelId: response.data?.default?.[provider.id],
+      defaultModelId: response.default?.[provider.id],
       models: Object.entries(provider.models).map(([id, model]) => {
         const syncKey = `${provider.id}/${id}`
         const syncEntry = syncModelMap[syncKey]

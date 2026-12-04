@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { before, describe, it } from 'node:test'
@@ -256,5 +256,149 @@ describe('T6 — GET /api/model-sync/cached fixture (AV-AC-3/5)', () => {
     assert.equal(entry.availability?.reason, 'rate_limited')
     assert.equal(entry.availability?.source, 'response_429')
     assert.equal(entry.availability?.availableAt, NOW + 120_000)
+  })
+})
+
+// ─── SCR-2026-12-05-001 T4: persistence target + relaxed skip rule ───────────
+
+describe('T4 — findOpencodeJson workspace-local preference (R3)', () => {
+  it('prefers process.cwd()/opencode.json over ~/starworld/opencode.json', () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'model-sync-ws-'))
+    const workspaceConfig = join(workspaceDir, 'opencode.json')
+    const starworldDir = join(home, 'starworld')
+    const starworldConfig = join(starworldDir, 'opencode.json')
+    try {
+      writeFileSync(workspaceConfig, JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: {} }))
+      mkdirSync(starworldDir, { recursive: true })
+      writeFileSync(starworldConfig, JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: {} }))
+
+      const savedCwd = process.cwd()
+      process.chdir(workspaceDir)
+      try {
+        const resolved = service.findOpencodeJson()
+        // macOS symlinks (/var → /private/var): process.cwd() returns the
+        // realpath, so compare against the realpath of the workspace config.
+        assert.equal(resolved, realpathSync(workspaceConfig), 'workspace-local opencode.json must be preferred')
+      } finally {
+        process.chdir(savedCwd)
+      }
+    } finally {
+      rmSync(starworldConfig, { force: true })
+      rmSync(starworldDir, { recursive: true, force: true })
+      rmSync(workspaceConfig, { force: true })
+    }
+  })
+
+  it('falls back to ~/starworld/opencode.json when no workspace-local file exists', () => {
+    const starworldDir = join(home, 'starworld')
+    const starworldConfig = join(starworldDir, 'opencode.json')
+    const emptyDir = mkdtempSync(join(tmpdir(), 'model-sync-empty-'))
+    try {
+      mkdirSync(starworldDir, { recursive: true })
+      writeFileSync(starworldConfig, JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: {} }))
+
+      const savedCwd = process.cwd()
+      process.chdir(emptyDir)
+      try {
+        const resolved = service.findOpencodeJson()
+        // Either the starworld fallback or a MODULE_DIR ancestor may win; both
+        // are non-workspace-local. The key assertion is: it is NOT the empty dir.
+        assert.notEqual(resolved, join(emptyDir, 'opencode.json'))
+        assert.ok(resolved, 'a fallback must be found when starworld config exists')
+      } finally {
+        process.chdir(savedCwd)
+      }
+    } finally {
+      rmSync(starworldConfig, { force: true })
+      rmSync(starworldDir, { recursive: true, force: true })
+      rmSync(emptyDir, { recursive: true, force: true })
+    }
+  })
+
+  it('honours an explicit workspaceRoot argument', () => {
+    const workspaceDir = mkdtempSync(join(tmpdir(), 'model-sync-ws2-'))
+    const workspaceConfig = join(workspaceDir, 'opencode.json')
+    try {
+      writeFileSync(workspaceConfig, JSON.stringify({ $schema: 'https://opencode.ai/config.json', provider: {} }))
+      // findOpencodeJson uses the workspaceRoot as-is (no realpath), so compare
+      // against the same (symlinked) path that was passed in.
+      const resolved = service.findOpencodeJson(workspaceDir)
+      assert.equal(resolved, workspaceConfig)
+    } finally {
+      rmSync(workspaceConfig, { force: true })
+      rmSync(workspaceDir, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q2)', () => {
+  // `nvidia` is a static-catalog provider (no network, no catalog file needed),
+  // absent from the opencode.json fixture, and NVIDIA_API_KEY is unset in tests.
+  const SKIP_PROVIDER = 'nvidia'
+  const savedEnv: Record<string, string | undefined> = {}
+
+  function writeMinimalFixture(): void {
+    writeFileSync(CONFIG_FILE, JSON.stringify({
+      $schema: 'https://opencode.ai/config.json',
+      provider: {
+        anthropic: { npm: '@ai-sdk/anthropic', models: {} },
+      },
+    }, null, 2))
+  }
+
+  it('skips a provider absent from config when no apiKey is resolvable', async () => {
+    savedEnv.NVIDIA_API_KEY = process.env.NVIDIA_API_KEY
+    delete process.env.NVIDIA_API_KEY
+    try {
+      writeMinimalFixture()
+      service.clearSyncCache()
+      await service.syncProviderModels(SKIP_PROVIDER, [])
+      const result = service.persistSyncedModelsToConfig()
+      const config = readConfig()
+      assert.equal(config.provider[SKIP_PROVIDER], undefined, 'absent provider with no key must be skipped')
+      assert.ok(config.provider.anthropic, 'present provider must be untouched')
+      assert.equal(result.added, 0)
+    } finally {
+      if (savedEnv.NVIDIA_API_KEY !== undefined) process.env.NVIDIA_API_KEY = savedEnv.NVIDIA_API_KEY
+    }
+  })
+
+  it('creates a provider entry when absent but an env apiKey is resolvable', async () => {
+    const TEST_KEY = 'test-nvidia-key-rgt-0o8s'
+    savedEnv.NVIDIA_API_KEY = process.env.NVIDIA_API_KEY
+    process.env.NVIDIA_API_KEY = TEST_KEY
+    try {
+      writeMinimalFixture()
+      service.clearSyncCache()
+      await service.syncProviderModels(SKIP_PROVIDER, [])
+      const result = service.persistSyncedModelsToConfig()
+      const config = readConfig()
+      const entry = config.provider[SKIP_PROVIDER]
+      assert.ok(entry, 'absent provider with a resolvable key must get a created entry')
+      assert.equal(entry.apiKey, TEST_KEY, 'created entry must carry the resolved apiKey')
+      assert.ok(entry.models, 'created entry must have a models record')
+      // At least one synced model should be present.
+      const modelIds = Object.keys(entry.models)
+      assert.ok(modelIds.length > 0, 'synced models must be persisted into the created entry')
+      assert.equal(result.added, modelIds.length)
+    } finally {
+      if (savedEnv.NVIDIA_API_KEY === undefined) delete process.env.NVIDIA_API_KEY
+      else process.env.NVIDIA_API_KEY = savedEnv.NVIDIA_API_KEY
+    }
+  })
+
+  it('does not create an entry for a provider already present in config', async () => {
+    // anthropic is in the fixture; persisting must not overwrite its apiKey.
+    writeFileSync(CONFIG_FILE, JSON.stringify({
+      $schema: 'https://opencode.ai/config.json',
+      provider: {
+        anthropic: { npm: '@ai-sdk/anthropic', apiKey: 'preset-anthropic-key', models: {} },
+      },
+    }, null, 2))
+    service.clearSyncCache()
+    await service.syncProviderModels(PROVIDER, [])
+    service.persistSyncedModelsToConfig()
+    const config = readConfig()
+    assert.equal(config.provider.anthropic.apiKey, 'preset-anthropic-key', 'existing apiKey must not be clobbered')
   })
 })

@@ -75,6 +75,47 @@ const EVENTS_URL = buildEventsUrl(API_BASE, DEFAULT_EVENTS_PATH)
 
 export const CODENOMAD_API_BASE = API_BASE
 
+// ─── SCR-2026-12-05-001 (T5): engine providers wrapper response types ───────
+// The UI's `fetchProviders` path is repointed to `GET /api/local-engine/providers`,
+// a CodeNomad wrapper that fetches the engine `/config/providers` server-side
+// and redacts secret fields (`provider.key`, `authorization`, secret headers)
+// for non-owner callers. These structural types match the engine response shape
+// the UI reads; `capabilities` is the SDK `Model['capabilities']` shape that
+// `engineCapabilitiesFromSdk` maps. Secret fields are typed optional and will be
+// `"[redacted]"` for non-owners (with `hasKey: true` preserving presence).
+
+export interface EngineProviderModel {
+  id: string
+  name: string
+  limit?: { context?: number; input?: number; output?: number }
+  cost?: { input?: number; output?: number }
+  variants?: Record<string, unknown>
+  capabilities?: {
+    toolcall?: boolean
+    reasoning?: boolean
+    attachment?: boolean
+    input?: { image?: boolean; video?: boolean; audio?: boolean }
+    output?: { image?: boolean; video?: boolean; audio?: boolean }
+  }
+}
+
+export interface EngineProviderResponse {
+  id: string
+  name: string
+  source?: "env" | "config" | "custom" | "api"
+  /** Redacted to `"[redacted]"` for non-owner callers; presence via `hasKey`. */
+  key?: string
+  hasKey?: boolean
+  options?: Record<string, unknown>
+  models: Record<string, EngineProviderModel>
+}
+
+export interface EngineProvidersResponse {
+  providers: EngineProviderResponse[]
+  default: Record<string, string>
+}
+// ─── end T5 types ───────────────────────────────────────────────────────────
+
 export function buildBackgroundProcessStreamUrl(instanceId: string, processId: string): string {
   const encodedInstanceId = encodeURIComponent(instanceId)
   const encodedProcessId = encodeURIComponent(processId)
@@ -705,6 +746,17 @@ export const serverApi = {
 
   fetchLocalEngineStatus(): Promise<import("./local-engine").LocalEngineStatus> {
     return request("/api/local-engine/status")
+  },
+
+  /**
+   * SCR-2026-12-05-001 (T5): fetch engine `/config/providers` through the
+   * CodeNomad redacting wrapper. Secret fields (`key`, `authorization`, secret
+   * headers) are redacted for non-owner callers server-side; owners get raw
+   * values. The Bearer token is attached by `request` so the wrapper can
+   * resolve owner identity via `isOwnerIdentity`.
+   */
+  fetchEngineProviders(workspaceId: string): Promise<EngineProvidersResponse> {
+    return request(`/api/local-engine/providers?workspaceId=${encodeURIComponent(workspaceId)}`)
   },
 
   runLocalEngine(body: import("./local-engine").LocalEngineRunRequest, signal?: AbortSignal): Promise<Response> {

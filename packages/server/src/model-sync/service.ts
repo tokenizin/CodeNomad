@@ -236,13 +236,22 @@ loadRemovedModels()
 /**
  * Find opencode.json by searching upward from process.cwd() and from the
  * compiled server directory. Returns the first match or null.
+ *
+ * SCR-2026-12-05-001 (T4): a workspace-local `opencode.json` at the workspace
+ * root is the preferred persistence target, because it is the file the running
+ * engine actually loads for that workspace. `~/starworld/opencode.json` and the
+ * compiled-server ancestors are fallbacks only (TECH_NOTES §2 Q2, R3). The
+ * workspace root defaults to `process.cwd()` and may be overridden (for tests
+ * and for the `persist-and-reload` route).
  */
 // ESM module: __dirname doesn't exist here
 const MODULE_DIR = dirname(fileURLToPath(import.meta.url))
 
-export function findOpencodeJson(): string | null {
+export function findOpencodeJson(workspaceRoot: string = process.cwd()): string | null {
   const searchDirs = [
-    process.cwd(),
+    // Workspace-local preference (T4): checked first, but only returned when it
+    // actually exists — otherwise we fall through to the shared fallbacks.
+    workspaceRoot,
     join(configHome(), "starworld"),
     // From compiled JS: dist/model-sync/service.js → go up 5 levels to starworld root
     join(MODULE_DIR, "..", "..", "..", "..", ".."),
@@ -388,8 +397,15 @@ export function persistSyncedModelsToConfig(
   for (const result of getCachedSyncResults()) {
     const providerId = result.providerId
     if (!config.provider[providerId]) {
-      // Skip providers not already in opencode.json — don't create new provider entries
-      continue
+      // SCR-2026-12-05-001 (T4): relaxed skip rule. Skip a provider only when it
+      // is absent from the config AND has no resolvable apiKey from env/config.
+      // When a key exists, create the provider entry with that key so the
+      // synced models are persisted (TECH_NOTES §2 Q2). This fixes the
+      // persistence double-break for `source:"api"` providers like `opencode`
+      // that model-sync covers but the config did not list.
+      const apiKey = resolveProviderApiKey(providerId)
+      if (!apiKey) continue
+      config.provider[providerId] = { apiKey, models: {} }
     }
 
     if (!config.provider[providerId].models) {
@@ -912,4 +928,32 @@ export function clearSyncCache(): void {
 
 export function getProviderConfigs(): ProviderConfig[] {
   return PROVIDER_CONFIGS
+}
+
+/**
+ * Env-var names that hold each provider's API key. Providers whose key follows
+ * the `${ID_UPPER}_API_KEY` convention are omitted — the fallback below covers
+ * them. Only providers whose env var deviates from the convention are listed
+ * explicitly (verified against the provider implementations).
+ */
+const PROVIDER_API_KEY_ENV: Record<string, string> = {
+  opencode: "OPENCODE_API_KEY",
+  vercel: "AI_GATEWAY_API_KEY",
+}
+
+/**
+ * Resolve an API key for a provider from (1) the provider config's `apiKey`
+ * field, then (2) a known env-var name, then (3) the conventional
+ * `${PROVIDER_ID_UPPER}_API_KEY` env var. Returns `undefined` when no key is
+ * resolvable — callers (the relaxed skip rule in `persistSyncedModelsToConfig`)
+ * treat that as "skip this provider" so we never inject a half-specified entry
+ * (TECH_NOTES §2 Q2).
+ */
+export function resolveProviderApiKey(providerId: string): string | undefined {
+  const config = PROVIDER_CONFIGS.find((c) => c.id === providerId)
+  if (config?.apiKey) return config.apiKey
+  const envVar =
+    PROVIDER_API_KEY_ENV[providerId] ??
+    `${providerId.toUpperCase().replace(/-/g, "_")}_API_KEY`
+  return process.env[envVar]
 }

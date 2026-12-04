@@ -4,7 +4,8 @@ title: Implement model picker capability source reconciliation — T1+T2+T3 (cor
 complexity: standard
 track: implementation
 slice: foundation
-status: in_progress
+status: done
+commit: 22eebbcab
 assignee: developer
 scr: SCR-2026-12-05-001
 design: docs/features/model-picker/TECH_NOTES.md
