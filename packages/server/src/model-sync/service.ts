@@ -823,6 +823,24 @@ export async function syncProviderModels(
           errorDetails: "Model no longer available from provider",
           availability: availabilityFromLegacy({ status: "error" }, Date.now()),
           source: "config",
+          // NOTE (T8, SCR-2026-12-05-001): The `("unknown" as unknown as
+          // ModelCapabilities)` cast is a pre-existing type escape retained
+          // deliberately. `SyncedModel.capabilities` is non-optional, so simply
+          // dropping the fallback would not typecheck without widening the
+          // interface (ripple into `catalog-enrich.ts` Pick), and an empty
+          // `{tools:false,...}` fallback would change runtime behavior
+          // (`cap?.tools` would become `false` instead of `undefined`, altering
+          // the `?? existing?.tool_call ?? false` fall-through in
+          // `persistSyncedModelsToConfig`). The string "unknown" is not a valid
+          // `ModelCapabilities`, but every downstream consumer reads it via
+          // optional chaining (`cap?.tools` → undefined for a string) or casts
+          // it to `Record<string, boolean>` (`routes.ts:148`) where the UI
+          // `cacheCapabilitiesFromRecord` treats a non-object as "no known
+          // flags" → undefined. So the runtime behavior is identical to
+          // `undefined`, which is what the picker merge receives. This cast is
+          // out of the picker capability path (it is on the server-side
+          // removed-model branch, not the UI merge) and is tracked for a future
+          // SCR that can widen `SyncedModel.capabilities` to optional safely.
           capabilities: configured.capabilities || ("unknown" as unknown as ModelCapabilities),
           lastTested: configured.lastTested ?? 0,
         })

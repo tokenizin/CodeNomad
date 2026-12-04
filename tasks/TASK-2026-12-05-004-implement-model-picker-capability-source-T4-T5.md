@@ -4,7 +4,8 @@ title: Implement model picker capability source reconciliation — T4+T5 (persis
 complexity: standard
 track: implementation
 slice: logic
-status: in_progress
+status: done
+commit: 90873a3bf
 assignee: developer
 scr: SCR-2026-12-05-001
 design: docs/features/model-picker/TECH_NOTES.md

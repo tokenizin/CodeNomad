@@ -4,7 +4,8 @@ title: Implement T6 — picker unknown vs false rendering + agent plugin/MCP ban
 complexity: standard
 track: implementation
 slice: ui
-status: in_progress
+status: done
+commit: 7b54f8fb0
 assignee: developer
 scr: SCR-2026-12-05-001
 design: docs/features/model-picker/TECH_NOTES.md, docs/features/model-picker/UI_NOTES.md

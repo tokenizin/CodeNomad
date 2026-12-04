@@ -1,0 +1,45 @@
+=== BASELINE 6956ed4f9 (pre-T1-T6) ===
+=== git HEAD ===
+6956ed4f9f2957e32be44070b67155c9d9dacbf9
+=== jev-tool-gate.test.ts (isolated) ===
+(node:61511) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ POST /workspaces/:id/plugin/jev/tool-gate
+  ✔ returns an enforced ask for a destructive bash action (70.48125ms)
+  ✔ never widens a baseline the harness already set to ask (4.249042ms)
+  ✔ reports a degraded feed as degraded, not as a clear pass (1.793333ms)
+  ✖ is inert when the gate is off (258.307292ms)
+  ✔ rejects an unknown workspace and a malformed body (9.223667ms)
+  ✔ serves shadow-mode counters so a dry run can be audited (4.860959ms)
+✖ POST /workspaces/:id/plugin/jev/tool-gate (350.017667ms)
+ℹ tests 6
+ℹ suites 1
+ℹ pass 5
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 548.846542
+
+✖ failing tests:
+
+test at src/server/routes/jev-tool-gate.test.ts:1:3460
+✖ is inert when the gate is off (258.307292ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'degraded'
+  - 'disabled'
+  
+      at TestContext.<anonymous> (/private/var/folders/bb/vspw48jd741689jrls7nxv4w0000gp/T/opencode/codenomad-baseline-6956ed4f9/packages/server/src/server/routes/jev-tool-gate.test.ts:119:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'degraded',
+    expected: 'disabled',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+BASELINE_JEV_EXIT=1

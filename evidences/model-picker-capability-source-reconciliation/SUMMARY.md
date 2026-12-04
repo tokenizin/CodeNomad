@@ -209,3 +209,199 @@ No secrets appear in any log (test fixtures use `oc_sk_test-0o8s-rgt-abcdef12345
 
 **Note on live model list:** The running server (PID 90490, started 04:36) predates T5 commit `90873a3bf`; its `/api/local-engine/providers` route returns 404, so the model list is empty in the live screenshots. The banner (which reads `/config` + `/mcp`, not providers) renders real data correctly. Capability icon states are proven via the standalone HTML + unit tests. T7 (QA) will capture full picker screenshots after a server restart.
 
+---
+
+# T7 — full QA suite + AC-11 live tool-calling probe
+
+**Task:** TASK-2026-12-05-007 (T7, qa slice)
+**SCR:** SCR-2026-12-05-001
+**Design:** docs/features/model-picker/TECH_NOTES.md §4.2 (test plan, AC-11 live probe protocol)
+**Scope:** Execute the full automated test suite end-to-end + the AC-11 live tool-calling probe + full picker screenshots against a freshly-restarted engine. No production code changes; no commits.
+**Engine state:** The running CodeNomad server (PID 55129, started 06:09, source via bun — after T6 commit `7b54f8fb0`) has the T5 `/api/local-engine/providers` route active (returns 401 not 404 → route exists, needs auth). No restart was required.
+
+## What was verified
+
+### T7.1 — Automated suite (AC-10 full)
+
+| Command | Result | Log |
+|---------|--------|-----|
+| `npm run typecheck --workspace @neuralnomads/codenomad` | exit 0 | logs/t7-typecheck.log |
+| `npm run typecheck --workspace @codenomad/ui` | exit 0 | logs/t7-typecheck.log |
+| `npm run test --workspace @codenomad/ui` (model-sync suite, 7 files) | 106 pass / 0 fail / 0 skip | logs/t7-ui-canonical.log |
+| `node --import tsx --test` server SCR node:test (7 files: model-sync + redaction) | 125 pass / 0 fail / 0 skip | logs/t7-server-scr-node.log |
+| `bun test` providers-route integration (T5 redaction end-to-end) | 3 pass / 0 fail | logs/t7-server-bun-providers.log |
+| `bun test __tests__/voice-chat-union.test.ts` (default server test) | 11 pass / 0 fail | logs/t7-server-bun-voice.log |
+| `node --import tsx --test` (full server node:test, 18 files) | 244 pass / 1 fail (JEV, environmental) / 0 skip | logs/t7-server-node-full.log |
+| `npm run build --workspace @neuralnomads/codenomad` | exit 0 | logs/t7-build.log |
+
+**SCR-relevant suite: 100% pass, 0 fail, 0 skip** (UI 106 + server SCR node 125 + bun providers 3 + bun voice 11 = 245/245).
+
+**JEV tool-gate env failure (pre-existing, environmental — not a regression):**
+`src/server/routes/jev-tool-gate.test.ts` "is inert when the gate is off" fails: expected `status="disabled"`, got `"degraded"`. Root cause: `plugin.ts:47-50` lazily creates a real `JevToolGate` via `createJevToolGate({ logger })` even when the test stub passes `undefined`; that real gate reads `JEV_TOOL_GATE`/`TYPESAFE_API_KEY` env state, and the shell has `JEV_TOOL_GATE` set, so the gate reports `degraded` instead of `disabled`. The entire JEV code path (`src/lib/jev/*` + `src/server/routes/plugin.ts` + the test) is **byte-identical between baseline `6956ed4f9` (pre-T1-T6) and HEAD `7b54f8fb0`** (empty `git diff`). **Reproduced at baseline** via a git worktree at `6956ed4f9`: same test, same 6 tests / 5 pass / 1 fail / 0 skip, identical `'degraded'` vs `'disabled'` assertion (logs/t7-jev-baseline.log). Confirmed environmental, not caused by T1-T6. Worktree cleaned up.
+
+### T7.2 — AC-11 live tool-calling probe (PASS)
+
+**Protocol (TECH_NOTES §4.2):** single minimal prompt to the reported listed model (`opencode` provider, Ctx ~1.0M, `toolcall:true`) with a permissive agent, requiring a read/grep tool. Assert the engine emits a tool-call part and returns a tool result.
+
+**Setup:** Drove the opencode engine directly on `127.0.0.1:4096` (workspace `mx9jd1mg`, Basic auth from env, redacted) via REST + SSE. Confirmed `/config/providers` reports 83 opencode models, 51 with `toolcall:true` + Ctx≥1.0M (5 free-tier).
+
+**Execution:**
+- Created a session with a permissive agent (`general` — all built-in tools incl. read/grep; no `dependencies` param) and a reported listed model (provider prefix `opencode`, Ctx ~1.0M, `toolcall:true`, free-tier — chosen to avoid the empty paid-balance blocker on the opencode gateway; still satisfies AC-11: opencode/Ctx~1.0M/toolcall:true; $0 spend).
+- Sent a single minimal prompt (~30 tokens): *"Use the read tool to read the file package.json in the current working directory, then reply with only the value of the name field. You MUST call the read tool first."*
+- Collected the session messages (`GET /session/{id}/message`) and inspected parts.
+
+**Result (PASS):**
+- **Tool-call part emitted:** `ToolPart { type: "tool", tool: "read", state.status: "completed" }` ✓
+- **Tool result returned:** `state.output` contains the read `package.json` content (`<path>.../package.json</path><content>1: { 2: "name": "vi…`), and the assistant's final text was the extracted name value ✓
+- `hasToolCallPart = true`, `hasToolResult = true` → **AC-11 RESULT: PASS**
+
+**Paid-balance note (external, not a T1-T6 defect):** the first paid candidate (`opencode`, Ctx ~1.05M) returned `session.error: "...billed from your balance. Your balance is empty..."`. Free-tier candidates that rejected the `dependencies` parameter under the `opencoder` agent succeeded under the `general` agent (no `dependencies`). These are opencode-gateway billing/rate-limit/model-compat constraints, not engine/agent gating issues — the engine accepted the prompt, the agent is permissive, the model is `toolcall:true`, and the `read` tool executed and returned a result.
+
+**Evidence:** logs/t7-ac11-probe.log (redacted — no secrets, no model id; model referred to as "reported listed model (provider prefix opencode, Ctx: ~1.0M)").
+
+### T7.3 — Full picker screenshots (AC-1/AC-3/AC-7 visual)
+
+Captured against the live engine (T5 `/api/local-engine/providers` active) with the built T6 UI:
+
+| File | What it shows |
+|------|---------------|
+| `screenshots/t7-picker-banner-collapsed.png` | Live picker popover open: agent plugin/MCP banner collapsed (summary line), capability filter bar (Tools/Vision/Video/Reasoning/Audio/Cloud/Free), live model rows with capability icons. |
+| `screenshots/t7-picker-banner-expanded.png` | Live picker: banner expanded — MCP servers sublist (6 connected / 5 failed: HyperAgent, ObsidianKnowledgeMCP, Brand3dObsidianMCP, starworld-main, agent-skills) + static `Tracked in SCR-2026-12-05-002` annotation. |
+| `screenshots/t7-picker-rows-capability-states.png` | Live picker: full rows view showing capability icons across model rows (supported = colored icons; false = greyed + diagonal slash). |
+| `screenshots/t7-picker-capability-icons-close.png` | Close-up of the capability icon row: supported icons (colored) and unsupported icons (greyed + `--status-error` slash overlay) on live model rows. |
+
+**Capability-state coverage on live rows (AC-1/AC-3):**
+- **Supported** (`caps.f === true`): rows with all 6 capability icons colored (e.g. Gemini 3.5 Flash Lite). Engine `toolcall:true` → Tools icon shown (AC-1 ✓).
+- **False** (`caps.f === false`): rows with greyed + slashed icons (35 partial-false + 4 all-false, e.g. MedAIBase/PaddleOCR-VL — all 6 unsupported). Distinct visual treatment from unknown (AC-3 ✓).
+- **Unknown** (`caps === undefined`): does **not** occur in the live list. After the T1-T3 fix, the engine is the primary capability source, so every listed model receives engine capabilities and the whole-row `unknown` chip is not rendered. This is the correct SCR behavior — the original defect (opencode models showing no capabilities) is fixed. The `unknown` rendering (muted "Capability data unavailable" chip) is proven by the T6 standalone HTML (`screenshots/t6-capability-icons.png`) + `capability-state.test.ts` unit tests.
+
+**Banner (AC-7 ✓):** the agent plugin/MCP banner is a pure presentational component reading agent/workspace state (plugin list from `/config`, MCP servers from `/mcp`), not per-model fields. It does not imply plugin/MCP availability per model. Collapsed summary + expanded sublists with connected/failed MCP servers + SCR-002 annotation all render correctly on the live engine.
+
+## Acceptance criteria coverage (T7 + cumulative)
+
+| AC | Status | Evidence |
+|----|--------|----------|
+| **AC-1** — engine `toolcall:true` shown in picker | ✅ PASS | Live screenshot t7-picker-rows-capability-states.png + t7-picker-capability-icons-close.png (opencode models show Tools icon); AC-11 probe confirms engine reports `toolcall:true` and the model executes a tool. |
+| **AC-2** — no silent downgrade (missing cache ≠ erased caps) | ✅ PASS | capabilities.test.ts I-1/AC-2; live picker shows caps for opencode models (no model-sync cache needed). |
+| **AC-3** — `unknown` vs `false` distinct | ✅ PASS | Live screenshots show supported (colored) vs false (greyed+slash); unknown chip proven via t6-capability-icons.png + capability-state.test.ts. Unknown does not occur live (correct — engine primary). |
+| **AC-7** — plugin/MCP not per-model; global/agent banner | ✅ PASS | t7-picker-banner-collapsed.png + t7-picker-banner-expanded.png (banner reads agent/workspace state; 6/11 MCP connected, 5 failed, SCR-002 ref). |
+| **AC-10** — full automated suite 100% pass | ✅ PASS | SCR-relevant suite 245/245 (UI 106 + server SCR node 125 + bun providers 3 + bun voice 11), 0 fail, 0 skip. typecheck both exit 0. build exit 0. JEV failure = pre-existing environmental (reproduced at baseline 6956ed4f9). |
+| **AC-11** — live tool-calling probe | ✅ PASS | logs/t7-ac11-probe.log: reported listed model (opencode, Ctx ~1.0M, toolcall:true) + permissive agent → `read` tool-call part (state.status=completed) + tool result (package.json content). |
+
+(Cumulative AC-2/AC-4/AC-5/AC-6/AC-8/AC-9/AC-12 were verified under T1–T6; see prior sections. T7 re-confirmed AC-1/AC-3/AC-7/AC-10/AC-11.)
+
+## Verification commands run (T7)
+
+| Command | Result | Log |
+|---------|--------|-----|
+| `npm run typecheck --workspace @neuralnomads/codenomad` | exit 0 | logs/t7-typecheck.log |
+| `npm run typecheck --workspace @codenomad/ui` | exit 0 | logs/t7-typecheck.log |
+| `npm run test --workspace @codenomad/ui` | 106 pass / 0 fail / 0 skip | logs/t7-ui-canonical.log |
+| `node --import tsx --test` (server SCR node:test, 7 files) | 125 pass / 0 fail / 0 skip | logs/t7-server-scr-node.log |
+| `bun test providers-route.test.ts` (T5 integration) | 3 pass / 0 fail | logs/t7-server-bun-providers.log |
+| `bun test __tests__/voice-chat-union.test.ts` (default) | 11 pass / 0 fail | logs/t7-server-bun-voice.log |
+| `node --import tsx --test` (full server node:test, 18 files) | 244 pass / 1 fail (JEV env) / 0 skip | logs/t7-server-node-full.log |
+| JEV baseline reproduction (git worktree @ `6956ed4f9`) | 5 pass / 1 fail (same JEV) / 0 skip | logs/t7-jev-baseline.log |
+| AC-11 live probe (opencode engine REST + SSE) | PASS (tool-call + result) | logs/t7-ac11-probe.log |
+| `npm run build --workspace @neuralnomads/codenomad` | exit 0 | logs/t7-build.log |
+
+No secrets appear in any log (AC-11 probe redacts model id, keys, billing workspace id; test fixtures use synthetic keys). No commits made (PMA orchestrates post-task sync + final commit). No production code changes.
+
+## Out of scope / deferred
+
+- T8 (docs/codemap/stale annotation) — next task.
+- SCR-002 (failed MCP server fixes) — separate SCR; 5 failed MCP servers are shown in the banner but not fixed here.
+- The JEV tool-gate env failure is environmental (documented, reproduced at baseline); fixing it is out of T7 scope.
+
+---
+
+# T8 — docs/codemap closure + stale annotation + plugin regression test
+
+**Task:** TASK-2026-12-05-008 (T8, docs slice)
+**SCR:** SCR-2026-12-05-001 (Approved)
+**Design:** docs/features/model-picker/TECH_NOTES.md §3.1 (impact surface), §3.2 T8, §4.2 test 5, R8
+**Scope:** CodeNomad `codemap.yml` `internals` index new T1-T6 files; annotate three stale TokenizinAgency records with a "Superseded (2026-12-05)" note; add plugin regression test for `buildOpencodeConfigContent` (merge+append, no replacement, no duplicate); optional polish assessment of the `("unknown" as unknown as ModelCapabilities)` cast. No production behavior changes; no commits.
+
+## What was implemented
+
+### T8.1 — CodeNomad `codemap.yml` `internals` updated (AC-12)
+- **Edited:** `CodeNomad/codemap.yml` — added 16 new `internals` entries indexing every T1-T6 file (plus their test files and the `model-selector/index.ts` barrel export for exhaustive-manifest compliance):
+  - **T1:** `packages/ui/src/lib/model-sync/capabilities.ts` + `.test.ts`
+  - **T2:** `packages/server/src/model-sync/providers/opencode.ts`
+  - **T5:** `packages/server/src/server/routes/local-engine-redaction.ts` + `.test.ts`
+  - **T6:** `packages/ui/src/components/model-selector/capability-icons.tsx`, `agent-banner.tsx`, `index.ts`; `packages/ui/src/lib/model-sync/capability-state.ts` + `.test.ts`, `mcp-status.ts` + `.test.ts`, `agent-banner-summary.ts` + `.test.ts`
+  - **Plugin regression (AC-9):** `packages/server/src/opencode-plugin.ts` + `.test.ts` (descriptions now document the merge+append contract, not just the existence of the file)
+- Each entry has a concise description tracing it to its slice (T1/T2/T5/T6) and the invariants/ACs it satisfies. No invented product-overview or features-list docs (none exist in CodeNomad; AC-12 honored).
+- All 26 `internals` paths verified to exist on disk (manual check; `nomadworks_validate` has a pre-existing plugin/response-shape mismatch — `undefined is not an object (evaluating 'res.warnings.length')` — documented in TokenizinAgency `BLOCKER.md` fact 6, unrelated to T8).
+
+### T8.2 — Stale TokenizinAgency records annotated (AC-9)
+- **Edited:** `TokenizinAgency/tasks/done/TASK-2026-12-02-009-codenomad-agent-roster-fix.md` — appended a `## Superseded (2026-12-05) — plugin[] replacement claim` note after the existing `# Post Implementation Task Updates` section.
+- **Edited:** `TokenizinAgency/tasks/blocked/BLOCKER.md` — appended a `## Superseded (2026-12-05) — OPENCODE_CONFIG_CONTENT replaces plugin[] claim` note after the `## Corrected root cause` section.
+- **Edited:** `TokenizinAgency/tasks/discussions/DISCUSSION-001-comfyui-notion-webhook-necessity-and-best-fit-review.md` — appended a `## Superseded (2026-12-05) — OPENCODE_CONFIG_CONTENT replaces plugin[] claim` note at the end of the discussion transcript.
+- **Annotation content (consistent across all three):** the prior claim that `OPENCODE_CONFIG_CONTENT` `plugin[]` "contains only `codenomad.ts`" / "replaces `plugin[]` with only `codenomad.ts`" is **superseded**. Current `buildOpencodeConfigContent` (`packages/server/src/opencode-plugin.ts:77-92`, verified 2026-12-05) **MERGES + APPENDS** — parses existing `plugin[]`, preserves every parent entry, appends `codenomad.ts` only if absent. Effective `plugin[]` retains all 7 parent plugins (incl. `roster.mjs`, NomadWorks) **plus** `codenomad.ts`. References `opencode-plugin.ts:77-92`, `TASK-2026-12-05-001` runtime evidence, and the AC-9 regression test. Historical records preserved unchanged (no rewriting of history).
+
+### T8.3 — Plugin regression test (AC-9)
+- **Edited:** `packages/server/src/opencode-plugin.test.ts` — added a new `describe("buildOpencodeConfigContent — AC-9 plugin regression (merge+append, no replacement)")` block with 5 tests:
+  1. **retains ALL parent plugins and appends codenomad.ts (no replacement)** — realistic parent config (3 plugins incl. `roster.mjs` + NomadWorks + `$schema`/`lsp`/`mcp` keys); asserts all 3 parent plugins retained in order + `codenomad.ts` appended last + non-plugin keys survive (no truncation).
+  2. **does not duplicate codenomad.ts when already present in parent plugin[]** — parent has `roster.mjs` + `codenomad.ts`; asserts length stays 2, order preserved.
+  3. **produces a single-entry plugin[] when existing content is empty** — `undefined` existing → `plugin[] === [codenomad.ts]`.
+  4. **handles a parent config whose plugin field is a single string (not an array)** — `plugin: "file://...roster.mjs"` (string, not array); asserts normalized to `[roster.mjs, codenomad.ts]`.
+  5. **tunnel-profile merge path: `mergeOpencodeConfigLayers` + `buildOpencodeConfigContent` retains parent plugins + codenomad.ts** — merges a tunnel profile (no plugins, `mcp`/`lsp` flags) with a parent config (2 plugins), then appends `codenomad.ts`; asserts deep-merge flags survive (parent wins) + 2 parent plugins retained + `codenomad.ts` appended (length 3).
+- The block includes a header comment tracing the AC-9 contract to `SCR-2026-12-05-001 §4.6` and the stale records being locked against.
+- Existing 4 tests retained unchanged (total 9 in the file; all pass).
+
+### T8.4 — Optional polish assessment (`("unknown" as unknown as ModelCapabilities)` cast)
+- **Investigated:** `packages/server/src/model-sync/service.ts:826` (task referenced line 800; actual line 826) — the cast `configured.capabilities || ("unknown" as unknown as ModelCapabilities)` on the removed-model branch.
+- **Verified safe-to-remove is NOT possible without either:**
+  - (a) widening `SyncedModel.capabilities` from `ModelCapabilities` to `ModelCapabilities | undefined` (ripple into `catalog-enrich.ts` `Pick<SyncedModel, "capabilities">` + `toDetails`), or
+  - (b) changing runtime behavior (an empty `{tools:false,...}` fallback would change `cap?.tools` from `undefined` → `false`, altering the `?? existing?.tool_call ?? false` fall-through in `persistSyncedModelsToConfig` at `service.ts:424`).
+- **Decision:** left the cast in place and added a detailed note comment explaining why it is retained, that runtime behavior is identical to `undefined` for all downstream consumers (optional chaining + `Record<string,boolean>` cast + UI `cacheCapabilitiesFromRecord` treats non-objects as "no known flags" → undefined), and that it is tracked for a future SCR that can widen `SyncedModel.capabilities` to optional safely. Per task constraint "No production behavior changes."
+
+## Acceptance criteria coverage (T8 + cumulative SCR closure)
+
+| AC | Status | Evidence |
+|----|--------|----------|
+| **AC-9** — Stale TokenizinAgency records annotated; plugin regression test asserts effective `plugin[]` retains parent plugins + `codenomad.ts`. | ✅ PASS | 3 records annotated (TASK-2026-12-02-009, BLOCKER.md, DISCUSSION-001) with "Superseded (2026-12-05)" notes referencing `opencode-plugin.ts:77-92` + TASK-2026-12-05-001 runtime evidence. 5 new AC-9 regression tests in `opencode-plugin.test.ts` (merge+append, no replacement, no duplicate, string-plugin, tunnel-profile merge path). logs/t8-tests.log (opencode-plugin 9/9). |
+| **AC-12** — Architecture/codemap docs updated for new files; no invented docs. | ✅ PASS | `CodeNomad/codemap.yml` `internals` +16 entries covering all T1-T6 files + tests + barrel export. No product-overview/features-list docs invented (none exist). TECH_NOTES.md + UI_NOTES.md already created under T2/T6. All 26 paths verified on disk. |
+| **AC-10 (final)** — All tests (including new plugin regression test) pass at 100%. | ✅ PASS | Plugin regression: 9/9. Server SCR node:test: 105/105. Server bun:test providers-route: 3/3. UI model-sync: 106/106. Total: 214/214 pass, 0 fail, 0 skip. typecheck (server + UI) exit 0. build exit 0. logs/t8-tests.log, logs/t8-ui-tests.log, logs/t8-typecheck.log, logs/t8-build.log. |
+
+### Cumulative SCR-2026-12-05-001 closure status (T1-T8)
+
+| AC | Owner | Status |
+|----|-------|--------|
+| AC-1 — engine `toolcall:true` shown | T1/T3 | ✅ PASS (T7 live + screenshots) |
+| AC-2 — no silent downgrade | T1/T3 | ✅ PASS (capabilities.test.ts I-1/AC-2) |
+| AC-3 — `unknown` vs `false` distinct | T6 | ✅ PASS (capability-state.test.ts + screenshots) |
+| AC-4 — `opencode` in PROVIDER_CONFIGS | T2 | ✅ PASS (additional-providers.test.ts) |
+| AC-5 — no `as any`/`as unknown as ModelCapabilities` in picker path | T1/T3 | ✅ PASS (capabilities.test.ts AC-5 grep; session-api.ts line clean). Server-side cast at service.ts:826 retained with note (out of picker path; future SCR). |
+| AC-6 — persistence target + reload | T4 | ✅ PASS (service.test.ts T4 suite + persist-and-reload route) |
+| AC-7 — plugin/MCP not per-model | T6 | ✅ PASS (agent-banner.tsx pure presentational + screenshots) |
+| AC-8 — secret redaction | T5 | ✅ PASS (local-engine-redaction.test.ts 15/15 + providers-route.test.ts 3/3) |
+| AC-9 — stale docs corrected + regression test | T8 | ✅ PASS (3 annotations + 5 regression tests) |
+| AC-10 — tests 100% pass | T1-T8 | ✅ PASS (214/214 SCR-relevant; JEV env failure pre-existing, reproduced at baseline) |
+| AC-11 — live tool-calling probe | T7 | ✅ PASS (t7-ac11-probe.log: tool-call + result) |
+| AC-12 — documentation closure | T8 | ✅ PASS (codemap +16; no invented docs) |
+
+**SCR-2026-12-05-001 is ready for closure.** All 12 ACs verified PASS across T1-T8.
+
+## Verification commands run (T8)
+
+| Command | Result | Log |
+|---------|--------|-----|
+| `npm run typecheck --workspace @neuralnomads/codenomad` | exit 0 | logs/t8-typecheck.log |
+| `npm run typecheck --workspace @codenomad/ui` | exit 0 | logs/t8-typecheck.log |
+| `node --import tsx --test src/opencode-plugin.test.ts` | 9 pass / 0 fail (4 original + 5 new AC-9) | logs/t8-tests.log |
+| `node --import tsx --test` (server SCR node:test, 6 files) | 105 pass / 0 fail / 0 skip | logs/t8-tests.log |
+| `bun test providers-route.test.ts` (T5 integration) | 3 pass / 0 fail | logs/t8-tests.log |
+| `npm run test --workspace @codenomad/ui` (model-sync suite) | 106 pass / 0 fail / 0 skip | logs/t8-ui-tests.log |
+| `npm run build --workspace @neuralnomads/codenomad` | exit 0 | logs/t8-build.log |
+
+No secrets appear in any log. No commits made (PMA orchestrates post-task sync + final commit). No production behavior changes.
+
+## Out of scope / deferred
+
+- SCR-002 (failed MCP server fixes) — separate SCR; 5 failed MCP servers shown in the banner but not fixed here.
+- The JEV tool-gate env failure is environmental (documented in T7, reproduced at baseline `6956ed4f9`); fixing it is out of T8 scope.
+- The `("unknown" as unknown as ModelCapabilities)` cast at `service.ts:826` is retained with a note; widening `SyncedModel.capabilities` to optional is tracked for a future SCR (would ripple into `catalog-enrich.ts`).
+- `nomadworks_validate` plugin/response-shape mismatch (`res.warnings.length` undefined) is a pre-existing tooling defect (TokenizinAgency BLOCKER.md fact 6), unrelated to T8.
+

@@ -29,8 +29,40 @@ internals:
     description: Unit tests for host normalization and Ollama metadata extraction.
   - path: packages/server/src/model-sync/providers/ollama.ts
     description: Ollama model transform with caller-supplied provider id (local + cloud).
+  - path: packages/server/src/model-sync/providers/opencode.ts
+    description: OpenCode model-sync provider (T2) — catalog-first list + live /models availability probe against the opencode gateway.
   - path: packages/server/src/model-sync/service.ts
     description: Provider registry and sync orchestration, including the ollama-cloud catalog.
+  - path: packages/server/src/server/routes/local-engine-redaction.ts
+    description: Pure redaction helpers (T5) for /api/local-engine/providers — owner-raw, non-owner key/apiKey/authorization/secret-headers → "[redacted]" with hasKey presence preserved.
+  - path: packages/server/src/server/routes/local-engine-redaction.test.ts
+    description: Unit tests for the redaction helpers (owner vs non-owner, header redaction, error body, no-mutation).
+  - path: packages/server/src/opencode-plugin.ts
+    description: buildOpencodeConfigContent + mergeOpencodeConfigLayers — MERGE+APPEND plugin[] (not replace); parent plugins retained + codenomad.ts appended.
+  - path: packages/server/src/opencode-plugin.test.ts
+    description: Plugin regression tests (AC-9) — merge+append, no replacement, no duplicate, tunnel-profile merge path.
+  - path: packages/ui/src/lib/model-sync/capabilities.ts
+    description: mergeCapabilities + engineCapabilitiesFromSdk + cacheCapabilitiesFromRecord (T1) — engine-primary, cache-additive, strict typing (I-1..I-5).
+  - path: packages/ui/src/lib/model-sync/capabilities.test.ts
+    description: Unit tests for the capability merge helpers and adapters (I-1..I-5, AC-1/AC-2/AC-5).
+  - path: packages/ui/src/lib/model-sync/capability-state.ts
+    description: classifyCapabilityState + isWholeRowUnknown (T6) — two-tier unknown-vs-false rendering contract.
+  - path: packages/ui/src/lib/model-sync/capability-state.test.ts
+    description: Unit tests for capability state classification (unknown/supported/unsupported, whole-row-unknown).
+  - path: packages/ui/src/lib/model-sync/mcp-status.ts
+    description: parseMcpStatus + connected/failed selectors (T6) — shared MCP server status parser extracted from instance-service-status.
+  - path: packages/ui/src/lib/model-sync/mcp-status.test.ts
+    description: Unit tests for MCP status parsing (running/stopped/error, connected/failed selectors).
+  - path: packages/ui/src/lib/model-sync/agent-banner-summary.ts
+    description: composeBannerSummary + plugin/mcp summary parts (T6) — pure presentational summary for the agent plugin/MCP banner (AC-7).
+  - path: packages/ui/src/lib/model-sync/agent-banner-summary.test.ts
+    description: Unit tests for banner summary composition (pluralisation, empty states, template interpolation).
+  - path: packages/ui/src/components/model-selector/capability-icons.tsx
+    description: Reworked CapabilityIcons component (T6) — two-tier rendering: unknown chip vs per-flag supported/unsupported icons with slash overlay.
+  - path: packages/ui/src/components/model-selector/agent-banner.tsx
+    description: AgentPluginMcpBanner component (T6) — pure presentational, agent/workspace-scoped plugin/MCP banner (AC-7).
+  - path: packages/ui/src/components/model-selector/index.ts
+    description: Barrel export for the model-selector subcomponents (capability-icons, agent-banner).
 invariants:
   - One limiter is shared by all workspaces in a CodeNomad server process.
   - Budgets are keyed by exact provider/model and never inferred as provider quota.

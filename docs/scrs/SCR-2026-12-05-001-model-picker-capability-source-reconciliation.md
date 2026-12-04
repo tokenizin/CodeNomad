@@ -1,10 +1,10 @@
 ---
 id: SCR-2026-12-05-001
 title: "Model picker capability source reconciliation (engine capabilities vs model-sync cache)"
-status: Approved
+status: Implemented
 date: 2026-12-05
 author: product_manager
-reviewer: product_owner (approved 2026-12-05); architect review pending
+reviewer: product_owner (approved 2026-12-05); architect review complete (TASK-2026-12-05-002)
 complexity: standard
 track: spec
 slice: foundation
@@ -14,7 +14,7 @@ origin_findings: /Users/alexshapiro/starworld/TokenizinAgency/tasks/todo/TASK-20
 
 # SCR-2026-12-05-001 — Model picker capability source reconciliation
 
-**Status: Approved (2026-12-05) by product owner.** Architect review for the capability-source-of-truth contract is the next gate, then implementation task(s).
+**Status: Implemented (2026-12-05).** All 12 ACs verified PASS across T1–T8. Commits: 22eebbcab (T1-T3), 90873a3bf (T4-T5), 7b54f8fb0 (T6), final closure commit (T7/T8). Architect review complete (`TASK-2026-12-05-002`); design in `docs/features/model-picker/TECH_NOTES.md`.
 
 ## 1. Deliverables
 
@@ -113,6 +113,6 @@ Each criterion is observable/testable. Evidence is captured by the implementatio
 
 ## 8. Approval
 
-- **Status:** Approved 2026-12-05 by product owner. Architect review is the next gate.
-- **Next gate:** architect review → PMA creates implementation task(s); developer implements; QA/tech-lead post-task sync; commit and archive.
+- **Status:** Implemented 2026-12-05. All 12 ACs verified PASS across T1–T8.
+- **Next gate:** none. SCR closed. Follow-up: SCR-2026-12-05-002 (failed MCP servers) is a separate draft SCR.
 - **Out of scope:** failed MCP server fixes (separate SCR-2026-12-05-002), engine tool-gating changes, per-model plugin/MCP.
