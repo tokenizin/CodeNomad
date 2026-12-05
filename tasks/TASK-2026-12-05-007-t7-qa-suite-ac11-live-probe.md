@@ -4,7 +4,8 @@ title: T7 — full QA suite + AC-11 live tool-calling probe
 complexity: standard
 track: implementation
 slice: qa
-status: in_progress
+status: done
+commit: f7cc0669a
 assignee: qa_engineer
 scr: SCR-2026-12-05-001
 design: docs/features/model-picker/TECH_NOTES.md

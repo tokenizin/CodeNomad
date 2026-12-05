@@ -1,0 +1,4 @@
+{"label": "ObsidianKnowledgeMCP (docs/starworld)", "args": [], "ok": true, "serverInfo.name": "ObsidianKnowledgeMCP", "protocolVersion": "2024-11-05", "tools": ["read_vault_file", "search_vault"], "read_vault_file": {"path": "whitepaper_seed.md", "has_content": true, "is_error": false}}
+{"label": "Brand3dObsidianMCP (docs/brand3d)", "args": ["--vault", "docs/brand3d"], "ok": true, "serverInfo.name": "Brand3dObsidianMCP", "protocolVersion": "2024-11-05", "tools": ["read_vault_file", "search_vault"], "read_vault_file": {"path": "domains/Brand-3D-Pipeline.md", "has_content": true, "is_error": false}}
+ALL_OK=True
+DISTINCT_NAMES=True ['ObsidianKnowledgeMCP', 'Brand3dObsidianMCP']

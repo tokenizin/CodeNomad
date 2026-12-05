@@ -1,0 +1,13 @@
+--- 2026-12-04T23:47:39Z start pid=8015 user=<redacted> home=<redacted> cwd=<repo-root> slug=brand3d-obsidian
+env HTTP_PROXY is set
+env HTTPS_PROXY is set
+env ALL_PROXY is set
+env NO_PROXY is set
+env http_proxy is set
+env https_proxy is set
+env all_proxy is set
+env no_proxy is set
+proxy variables cleared for this process
+exec: <repo-root>/.venv/bin/python3 scripts/obsidian_mcp_server_mcp.py --vault docs/brand3d
+Processing request of type ListToolsRequest
+Processing request of type CallToolRequest

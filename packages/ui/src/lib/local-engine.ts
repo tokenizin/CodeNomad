@@ -19,6 +19,45 @@ export function usesRecentModels(instanceProviders: Array<{ id: string }>): bool
   return !instanceProviders.some((provider) => provider.id === RUST_PROVIDER_ID)
 }
 
+/**
+ * Decides what model reference (if any) leaves the local-engine UI for an
+ * OpenCode session. `claude-code-rust` is a local-engine-only provider: when
+ * the engine is inactive it must never reach an OpenCode `promptAsync`,
+ * `session.command`, or `session.create` payload. When the raw Rust catalog
+ * names a backing provider via `detailsFrom` (set by `catalog-enrich.ts`) and
+ * that provider is present in `instanceProviders`, the model is mapped to that
+ * provider; otherwise it is dropped so the engine default applies. Non-rust
+ * models and engine-active models pass through unchanged.
+ *
+ * Pure: no store imports, no invented providers, never infers from the model
+ * ID string.
+ */
+export function openCodeModelForSession(
+  model: { providerId: string; modelId: string } | undefined,
+  instanceProviders: Array<{ id: string }> | undefined,
+  rustCatalogModels: Array<{ id: string; detailsFrom?: string }> | undefined,
+): { providerId: string; modelId: string } | undefined {
+  if (!model || !model.providerId || !model.modelId) return undefined
+
+  const providers = instanceProviders ?? []
+  const engineActive = providers.some((p) => p.id === RUST_PROVIDER_ID)
+
+  // Engine active, or a non-rust model: pass through unchanged.
+  if (engineActive || model.providerId !== RUST_PROVIDER_ID) {
+    return { providerId: model.providerId, modelId: model.modelId }
+  }
+
+  // Engine inactive + rust model: map only when the raw catalog names a
+  // backing provider that is also present in instanceProviders; otherwise drop.
+  const catalogModel = (rustCatalogModels ?? []).find((m) => m.id === model.modelId)
+  const backingProvider = catalogModel?.detailsFrom
+  if (backingProvider && providers.some((p) => p.id === backingProvider)) {
+    return { providerId: backingProvider, modelId: model.modelId }
+  }
+
+  return undefined
+}
+
 /** Agent entry meaning "no --agent": the full agent with all tools and skills. */
 export const RUST_DEFAULT_AGENT = "claude-code"
 

@@ -86,7 +86,9 @@ import {
   type LocalSessionRecord,
   type LocalWorkflowView,
   workflowSessionRecord,
+  openCodeModelForSession,
   type RustCatalog,
+  type RustCatalogModel,
 } from "../lib/local-engine"
 import { setCommands } from "./commands"
 
@@ -363,6 +365,11 @@ function localEngineEnabled(): boolean {
 /** The last catalog loaded for this workspace, if any. */
 function getRustCatalog(instanceId: string): RustCatalog | undefined {
   return rustCatalogs.get(instanceId)
+}
+
+/** Raw Rust catalog models (with `detailsFrom`) for the engine-boundary helper. */
+function getRustCatalogModels(instanceId: string): RustCatalogModel[] {
+  return rustCatalogs.get(instanceId)?.models ?? []
 }
 
 /** Fills agents, models and slash commands from Claude Code (Rust). */
@@ -723,9 +730,14 @@ async function createSession(instanceId: string, agent?: string): Promise<Sessio
       createBody.agent = selectedAgent
     }
     if (isModelValid(instanceId, defaultModel)) {
-      createBody.model = {
-        providerID: defaultModel.providerId,
-        id: defaultModel.modelId,
+      // Resolve through the engine-boundary helper so a stale rust model never
+      // reaches the OpenCode session.create payload. Keep {providerID, id} shape.
+      const resolved = openCodeModelForSession(defaultModel, providers().get(instanceId) || [], getRustCatalogModels(instanceId))
+      if (resolved) {
+        createBody.model = {
+          providerID: resolved.providerId,
+          id: resolved.modelId,
+        }
       }
     }
 
@@ -1328,6 +1340,16 @@ async function loadMessages(
       modelID = defaultModel.modelId
     }
 
+    // Resolve the re-seeded model through the engine-boundary helper so a stale
+    // claude-code-rust/* selection from history cannot re-seed after an engine
+    // toggle. Fall back to the existing session model when the helper drops it.
+    const historyModel = providerID && modelID ? { providerId: providerID, modelId: modelID } : undefined
+    const resolvedHistoryModel = openCodeModelForSession(
+      historyModel,
+      providers().get(instanceId) || [],
+      getRustCatalogModels(instanceId),
+    )
+
     setSessions((prev) => {
       const next = new Map(prev)
       const nextInstanceSessions = next.get(instanceId)
@@ -1343,7 +1365,7 @@ async function loadMessages(
       const updatedSession = {
         ...existingSession,
         agent: agentName || existingSession.agent,
-        model: providerID && modelID ? { providerId: providerID, modelId: modelID } : existingSession.model,
+        model: resolvedHistoryModel ?? existingSession.model,
       }
 
       nextInstanceSessions.set(sessionId, updatedSession)
@@ -1414,6 +1436,7 @@ export {
   fetchSessions,
   fetchLocalSessions,
   getRustCatalog,
+  getRustCatalogModels,
   hydrateLocalEngine,
   loadRustCatalog,
   loadMoreSessions,

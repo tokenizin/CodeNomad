@@ -57,8 +57,12 @@ internals:
     description: composeBannerSummary + plugin/mcp summary parts (T6) — pure presentational summary for the agent plugin/MCP banner (AC-7).
   - path: packages/ui/src/lib/model-sync/agent-banner-summary.test.ts
     description: Unit tests for banner summary composition (pluralisation, empty states, template interpolation).
+  - path: packages/ui/src/lib/local-engine.ts
+    description: Claude Code (Rust) engine helpers — catalog→picker shapers, reply builder, and openCodeModelForSession (engine boundary helper, SCR-2026-12-05-004) that maps/drops claude-code-rust/* before it reaches an OpenCode payload.
+  - path: packages/ui/src/lib/local-engine.test.ts
+    description: Unit tests for local-engine helpers including openCodeModelForSession (engine on/off, Ollama-backed, unknown backing, stale session, absent provider).
   - path: packages/ui/src/components/model-selector/capability-icons.tsx
-    description: Reworked CapabilityIcons component (T6) — two-tier rendering: unknown chip vs per-flag supported/unsupported icons with slash overlay.
+    description: "Reworked CapabilityIcons component (T6) — two-tier rendering: unknown chip vs per-flag supported/unsupported icons with slash overlay."
   - path: packages/ui/src/components/model-selector/agent-banner.tsx
     description: AgentPluginMcpBanner component (T6) — pure presentational, agent/workspace-scoped plugin/MCP banner (AC-7).
   - path: packages/ui/src/components/model-selector/index.ts
