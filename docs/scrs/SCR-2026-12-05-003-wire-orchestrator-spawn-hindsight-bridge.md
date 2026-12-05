@@ -1,10 +1,10 @@
 ---
 id: SCR-2026-12-05-003
 title: "Wire orchestrator session spawn + Hindsight memory into the NomadWorks bridge"
-status: Draft
+status: Approved
 date: 2026-12-05
 author: product_manager
-reviewer: pending product-owner approval
+reviewer: product_owner (approved 2026-12-05); implementation tasks 014 (spawn/supervision) then 015 (Hindsight client), sequential in shared worktree
 complexity: standard
 track: spec
 slice: foundation
@@ -77,5 +77,22 @@ The as-built dispatch chain (`packages/server/src/server/routes/nomadworks-bridg
 
 ## 7. Approval
 
-- **Status:** Draft. Pending product-owner approval, then implementation task decomposition (spawn task + Hindsight client task, sequential in the shared worktree per parallelism rules).
+- **Status:** Approved (2026-12-05) by product owner. Implementation decomposition below; tasks execute sequentially in the shared worktree per parallelism rules.
 - **Out of scope:** MCP restoration (SCR-2026-12-05-002), model picker (SCR-2026-12-05-001), status-vocabulary changes.
+
+### 7.1 Open-question resolutions (approved defaults)
+
+1. **Spawn mechanism:** the bridge owns the process lifecycle for spawned orchestrators — a managed child process started by `nomadworks-bridge.ts` and recorded via spawn-record frontmatter. Delegating to an external Agent-tool/session runtime is out of scope for this SCR; the bridge may also *record* a session id spawned elsewhere (attach mode), but child-process spawn is the primary path.
+2. **Retain payload source:** reconstruct from the task file + event-bus history at closure time; no new append-only handover log is introduced in this SCR.
+3. **Retry policy:** bounded in-process retries (3 attempts, exponential backoff) for pending retains; a durable cross-restart queue is deferred.
+4. **Bank naming:** one shared bank `codenomad-orchestration` with the documented tag scheme (`task:`, `topic:`, `slice:`, `team:nomadworks`).
+5. **Recall persistence:** recall results are attached transiently to the dispatch handover message and persisted into the task file body under `## Dispatch Recall` for auditability.
+
+### 7.2 Implementation tasks
+
+| Task | Scope | ACs |
+| :-- | :-- | :-- |
+| `TASK-2026-12-05-014` | Spawn + supervision in `nomadworks-bridge.ts` | AC-1, AC-2 |
+| `TASK-2026-12-05-015` | Hindsight client + retain/recall closure hook (depends on 014) | AC-3, AC-4, AC-5, AC-6 |
+
+Documentation closure (AC-7) is owned by the final task and lands in the atomic closure commit with this SCR marked `Implemented`.
