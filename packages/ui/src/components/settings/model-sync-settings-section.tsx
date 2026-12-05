@@ -4,7 +4,9 @@ import {
   onMount,
   onCleanup,
   type Component,
+  type JSX,
   createMemo,
+  For,
 } from "solid-js"
 import { Cpu, RefreshCw, Terminal, Image, Brain, Music, AlertCircle, AlertTriangle, CheckCircle, Info, Globe, Star, KeyRound, Clock } from "lucide-solid"
 
@@ -14,6 +16,7 @@ import {
   providerGroups,
   rowsFromSyncResults,
   rowKey,
+  statusKind,
   type CapabilityKey,
   type ModelSyncFilter,
   type ProviderGroup,
@@ -69,6 +72,8 @@ export const ModelSyncSettingsSection: Component = () => {
     setSelectedCapabilities((current) =>
       current.includes(capability) ? current.filter((c) => c !== capability) : [...current, capability],
     )
+  // Test-details dialog: the row whose details are open (null = closed).
+  const [detailsRow, setDetailsRow] = createSignal<SyncedModelRow | null>(null)
 
   const modelSyncApi: ModelSyncApi = createModelSyncApi({ fetchImpl: (input, init) => fetch(input, init) })
 
@@ -199,7 +204,8 @@ export const ModelSyncSettingsSection: Component = () => {
       const byKey = new Map<string, any>()
       for (const r of data.results) byKey.set(rowKey(r.providerId, r.modelId), r)
 
-      // Drop models the server removed (provider returned 404/410)
+      // Drop models the server removed (provider returned 404/410, or the model
+      // is unsupported by the provider: batch-only, BYOK, privacy-blocked, retired)
       const removedCount = snapshot.filter((m) => byKey.get(rowKey(m.providerId, m.modelId))?.removed).length
       const updated = snapshot
         .filter((m) => !byKey.get(rowKey(m.providerId, m.modelId))?.removed)
@@ -416,9 +422,83 @@ export const ModelSyncSettingsSection: Component = () => {
       filter: selectedFilter(),
       providerId: selectedFilter() === "provider" ? selectedProvider() : null,
       capabilities: selectedCapabilities(),
+      statusQuery: selectedFilter() === "status" ? searchQuery() : undefined,
     }),
   )
   const visibleModels = createMemo(() => visibleGroups().flatMap((group) => group.models))
+
+  // Keep the open details dialog in sync with refreshed rows (poll updates
+  // status/errorDetails; the dialog reads the freshest record by key).
+  const activeDetails = createMemo(() => {
+    const row = detailsRow()
+    if (!row) return null
+    return models().find((m) => rowKey(m.providerId, m.modelId) === rowKey(row.providerId, row.modelId)) ?? row
+  })
+
+  const statusLabel = (status: string | undefined) => {
+    const keys: Record<string, string> = {
+      available: "settings.section.modelSync.status.available",
+      insufficient_funds: "settings.section.modelSync.status.insufficientFunds",
+      error: "settings.section.modelSync.status.error",
+      testing: "settings.section.modelSync.status.testing",
+      unknown: "settings.section.modelSync.status.unknown",
+      key: "settings.section.modelSync.status.needsKey",
+      timeout: "settings.section.modelSync.status.notVerified",
+      other: "settings.section.modelSync.status.notVerified",
+    }
+    return status ? t(keys[status] ?? "settings.section.modelSync.status.unknown") : t("settings.section.modelSync.status.unknown")
+  }
+
+  const testRequestJson = (model: SyncedModelRow) =>
+    JSON.stringify(
+      {
+        endpoint: "/chat/completions",
+        method: "POST",
+        prompt: "Say 'OK' if you can receive this message.",
+        body: { model: model.modelId, messages: [{ role: "user", content: "Say 'OK' if you can receive this message." }], max_tokens: 10, temperature: 0 },
+        timeoutMs: 15000,
+      },
+      null,
+      2,
+    )
+
+  // Recommendation text comes from the server result when cached; otherwise a
+  // local mapping from the status kind keeps the dialog useful after reload.
+  const recommendationsFor = (model: SyncedModelRow): string[] => {
+    const kind = statusKind(model)
+    const local: Record<string, string[]> = {
+      key: [
+        "Create or copy an API key in the provider console, then set it via the provider environment variable, provider.<id>.options.apiKey in opencode.json, or `opencode auth login`.",
+      ],
+      insufficient_funds: [
+        "The provider account has no usable credits or quota. Top up or switch to a key with access to this model.",
+      ],
+      timeout: [
+        "The provider did not answer within the timeout. For local providers verify the server is running (e.g. `ollama serve`), then raise the timeout and test again.",
+      ],
+      other: [
+        "The result was inconclusive. Test again later; check the provider status page for outages.",
+      ],
+      error: ["The provider no longer offers this model or rejects it for this account. It is removed from the model list."],
+    }
+    return local[kind] ?? []
+  }
+
+  // Render recommendation text; turn bare URLs into links.
+  const renderRecommendation = (rec: string, t: Translate): JSX.Element => {
+    const urlMatch = rec.match(/https?:\/\/\S+/)
+    if (!urlMatch) return rec
+    const url = urlMatch[0]
+    const before = rec.slice(0, urlMatch.index)
+    const after = rec.slice((urlMatch.index ?? 0) + url.length)
+    return (
+      <>
+        {before}
+        <a href={url} target="_blank" rel="noreferrer noopener">{url}</a>
+        {after}
+      </>
+    )
+  }
 
 
   return (
@@ -563,7 +643,15 @@ export const ModelSyncSettingsSection: Component = () => {
                         <td style={{ color: "var(--text-secondary)" }}>{model.contextWindow}</td>
                         <td>{capabilityIcons(model.capabilities)}</td>
                         <td>
-                          <StatusIcon status={model.status} errorDetails={model.errorDetails} />
+                          <button
+                            type="button"
+                            class="model-sync-status-cell"
+                            title={t("settings.section.modelSync.details.tooltip")}
+                            aria-label={t("settings.section.modelSync.details.tooltip")}
+                            onClick={() => setDetailsRow(model)}
+                          >
+                            <StatusIcon status={model.status} errorDetails={model.errorDetails} />
+                          </button>
                         </td>
                         <td>
                           <ModelIcon providerName={model.providerName} type={model.type} t={t} />
@@ -600,6 +688,90 @@ export const ModelSyncSettingsSection: Component = () => {
           )}
         </div>
       </div>
+
+      {/* Test details dialog — opened by clicking a row's status badge */}
+      {(() => {
+        const details = activeDetails()
+        if (!details) return null
+        return (
+        <div
+          class="model-sync-details-overlay"
+          role="presentation"
+          onClick={() => setDetailsRow(null)}
+        >
+          <div
+            class="model-sync-details-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("settings.section.modelSync.details.title")}
+            onClick={(e: MouseEvent) => e.stopPropagation()}
+          >
+            <div class="model-sync-details-header">
+              <h4>{t("settings.section.modelSync.details.title")}</h4>
+              <button
+                type="button"
+                class="selector-button selector-button-tertiary text-xs"
+                onClick={() => setDetailsRow(null)}
+                aria-label={t("settings.section.modelSync.details.close")}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div class="model-sync-details-body">
+              <dl class="model-sync-details-grid">
+                <dt>{t("settings.section.modelSync.provider")}</dt>
+                <dd>{details.providerName} <span class="text-muted-foreground">({details.providerId})</span></dd>
+                <dt>{t("settings.section.modelSync.modelName")}</dt>
+                <dd>{details.modelName}</dd>
+                <dt>{t("settings.section.modelSync.modelId")}</dt>
+                <dd><code>{details.modelId}</code></dd>
+                <dt>{t("settings.section.modelSync.status")}</dt>
+                <dd><StatusIcon status={details.status} errorDetails={details.errorDetails} /> <span class="text-muted-foreground">({statusLabel(statusKind(details))})</span></dd>
+                <dt>{t("settings.section.modelSync.lastTested")}</dt>
+                <dd>
+                  {details.lastTested !== null && details.lastTested > 0
+                    ? new Date(details.lastTested).toLocaleString()
+                    : t("settings.section.modelSync.lastTested.never")}
+                </dd>
+              </dl>
+
+              <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.testRequest")}</h5>
+              <pre class="model-sync-details-pre">{testRequestJson(details)}</pre>
+
+              {details.errorDetails ? (
+                <>
+                  <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.result")}</h5>
+                  <pre class="model-sync-details-pre model-sync-details-error">{details.errorDetails}</pre>
+
+                  <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.recommendations")}</h5>
+                  <ul class="model-sync-details-list">
+                    <For each={recommendationsFor(details)}>
+                      {(rec) => (
+                        <li>
+                          {renderRecommendation(rec, t)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </>
+              ) : (
+                details.status === "available" ? (
+                  <>
+                    <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.result")}</h5>
+                    <p class="text-sm" style={{ color: "var(--text-secondary)" }}>
+                      {t("settings.section.modelSync.details.resultAvailable")}
+                    </p>
+                  </>
+                ) : (
+                  <p class="text-sm text-muted-foreground">{t("settings.section.modelSync.details.noResult")}</p>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+        )
+      })()}
     </div>
   )
 }

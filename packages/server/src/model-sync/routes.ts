@@ -109,7 +109,11 @@ export async function handleTestModelsBatch(request: Request): Promise<Response>
     }))
     const results = await testModelsBatch(options, body.concurrency)
     const { applied, removed } = applyModelTestResults(results)
-    log.info(`Batch test: ${results.length} results, ${applied} written to sync cache, ${removed} removed (404/410)`)
+    const unsupported = results.filter((r) => r.unsupported).length
+    log.info(
+      `Batch test: ${results.length} results, ${applied} written to sync cache, ` +
+        `${removed} removed (404/410/unsupported: ${unsupported})`,
+    )
     return Response.json({ results })
   } catch (error) {
     const err = error as Error | unknown

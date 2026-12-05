@@ -6,7 +6,7 @@
  * and types only, so they can be unit-tested with `node:test`.
  */
 
-export type ModelSyncFilter = "all" | "capabilities" | "provider" | "model" | "id" | "category"
+export type ModelSyncFilter = "all" | "capabilities" | "provider" | "model" | "id" | "category" | "status"
 
 export interface ModelCapabilities {
   tools: boolean
@@ -48,6 +48,12 @@ export interface ModelFilterOptions {
    * (AND logic, same as the model picker). Empty/undefined → no restriction.
    */
   capabilities?: readonly CapabilityKey[]
+  /**
+   * Status-filter query: matches the row's display status kind
+   * (see statusKind) exactly or by substring, case-insensitively.
+   * Empty/undefined → no restriction.
+   */
+  statusQuery?: string
 }
 
 export const CAPABILITY_KEYS = ["tools", "image", "video", "reasoning", "audio", "cloud"] as const
@@ -133,12 +139,15 @@ export function hasCapability(model: SyncedModelRow, capability?: string): boole
  * - `id`           → field-scoped to modelId only. Empty query = no text filter.
  * - `category`     → field-scoped to row `type` (sync source/category label, e.g. "ollama",
  *                    "openai"). Empty query = no text filter.
+ * - `status`       → field-scoped to the row's display status kind (statusKind).
+ *                    Empty query = no text filter.
  */
 export function matchesFilter(
   model: SyncedModelRow,
   filter: ModelSyncFilter,
   query: string,
   providerId?: string | null,
+  statusQuery?: string,
 ): boolean {
   const q = (query ?? "").trim().toLowerCase()
   switch (filter) {
@@ -161,9 +170,28 @@ export function matchesFilter(
     case "category":
       // REOPEN-AC-3: field-scoped to row.type (sync source/category) only; no broad fallback.
       return !q ? true : (model.type || "").toLowerCase().includes(q)
+    case "status": {
+      // Field-scoped to the display status kind (statusKind); no broad fallback.
+      // Under the status filter the search box IS the status query (same
+      // pattern as category/id/model), falling back to statusQuery when the
+      // free-text query is empty.
+      const effective = q || (statusQuery ?? "").trim().toLowerCase()
+      return !effective ? true : statusKind(model).toLowerCase().includes(effective)
+    }
     default:
       return true
   }
+}
+
+/**
+ * Display-status vocabulary shared by the table, the filter bar, and the
+ * test-details dialog. `available | insufficient_funds | error | testing`
+ * pass through; "unknown" splits into the three inconclusive kinds plus
+ * "unknown" itself, and anything else falls back to its raw status string.
+ */
+export function statusKind(model: Pick<SyncedModelRow, "status" | "errorDetails">): string {
+  if (model.status === "unknown") return inconclusiveKind(model.errorDetails) ?? "unknown"
+  return model.status
 }
 
 export function providerGroups(models: readonly SyncedModelRow[], opts?: ModelFilterOptions): ProviderGroup[] {
@@ -171,12 +199,13 @@ export function providerGroups(models: readonly SyncedModelRow[], opts?: ModelFi
   const filter = opts?.filter ?? "all"
   const providerId = opts?.providerId ?? null
   const requiredCaps = opts?.capabilities ?? []
+  const statusQuery = opts?.statusQuery
 
   const groups: ProviderGroup[] = []
   const byId = new Map<string, ProviderGroup>()
   for (const model of models ?? []) {
     if (providerId && model.providerId !== providerId) continue
-    if (!matchesFilter(model, filter, search, providerId)) continue
+    if (!matchesFilter(model, filter, search, providerId, statusQuery)) continue
     if (requiredCaps.length > 0 && !requiredCaps.every((cap) => model.capabilities?.[cap])) continue
 
     let group = byId.get(model.providerId)

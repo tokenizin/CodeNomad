@@ -154,3 +154,123 @@
 .model-sync-table-scroll {
   overflow-x: auto;
 }
+
+/* Status cell is a button that opens the test-details dialog. */
+.model-sync-status-cell {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.model-sync-status-cell:focus-visible {
+  outline: 2px solid var(--border-focus, var(--accent-base));
+  outline-offset: 2px;
+}
+
+/* Test-details dialog (opened from a status cell). */
+.model-sync-details-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 0.5);
+}
+
+.model-sync-details-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 80vh;
+  border: 1px solid var(--border-base);
+  border-radius: 4px;
+  background: var(--surface-base);
+  color: var(--text-primary);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.3);
+}
+
+.model-sync-details-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--border-base);
+}
+
+.model-sync-details-header h4 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.model-sync-details-body {
+  overflow-y: auto;
+  padding: 0.75rem 1rem 1rem;
+}
+
+.model-sync-details-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.75rem;
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+}
+
+.model-sync-details-grid dt {
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.model-sync-details-grid dd {
+  margin: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.model-sync-details-heading {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.model-sync-details-pre {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  border: 1px solid var(--border-muted);
+  border-radius: 4px;
+  background: var(--surface-secondary);
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.model-sync-details-pre.model-sync-details-error {
+  border-color: var(--error-base, var(--border-base));
+  color: var(--error-text, var(--text-secondary));
+}
+
+.model-sync-details-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.model-sync-details-list a {
+  color: var(--accent-base, var(--text-primary));
+  text-decoration: underline;
+}

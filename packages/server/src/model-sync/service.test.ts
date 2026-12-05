@@ -168,6 +168,68 @@ describe('T3 — non-destructive removal list (AV-AC-11)', () => {
   })
 })
 
+describe('unsupported model deletion (SCR-2026-12-05-003 follow-up)', () => {
+  const GONE_MODEL = 'claude-retired-20250101'
+
+  it('deletes the model from the cache and records it in the removed list', () => {
+    const run = async () => {
+      await seedCache()
+      const cached = service.getCachedSyncResults().find((r) => r.providerId === PROVIDER)
+      assert.ok(cached?.models.some((m) => m.id === MODEL), 'precondition: model in cache')
+
+      const { removed } = service.applyModelTestResults([{
+        providerId: PROVIDER,
+        modelId: MODEL,
+        status: 'error',
+        errorDetails: 'Model not found: HTTP 404: Not Found',
+        testedAt: NOW,
+        gone: true,
+        unsupported: true,
+      }])
+      assert.equal(removed, 1)
+
+      const after = service.getCachedSyncResults().find((r) => r.providerId === PROVIDER)
+      assert.ok(!after?.models.some((m) => m.id === MODEL), 'model must be deleted from the sync cache')
+
+      const removedList = JSON.parse(readFileSync(REMOVED_FILE, 'utf-8'))
+      assert.ok(removedList[`${PROVIDER}/${MODEL}`], 'model must be recorded in the removed list')
+    }
+    return run()
+  })
+
+  it('a re-sync does not bring the removed model back', async () => {
+    await seedCache()
+    service.applyModelTestResults([{
+      providerId: PROVIDER,
+      modelId: MODEL,
+      status: 'error',
+      errorDetails: 'Model not found: HTTP 404',
+      testedAt: NOW,
+      gone: true,
+      unsupported: true,
+    }])
+    const resynced = await service.syncProviderModels(PROVIDER, [])
+    assert.ok(
+      !resynced.models.some((m) => m.id === MODEL),
+      'removed/unsupported models must stay out of re-syncs',
+    )
+  })
+
+  it('an inconclusive failure never deletes the model', async () => {
+    await seedCache()
+    const { removed } = service.applyModelTestResults([{
+      providerId: PROVIDER,
+      modelId: MODEL,
+      status: 'unknown',
+      errorDetails: 'Timeout: The operation was aborted.',
+      testedAt: NOW,
+    }])
+    assert.equal(removed, 0)
+    const cached = service.getCachedSyncResults().find((r) => r.providerId === PROVIDER)
+    assert.ok(cached?.models.some((m) => m.id === MODEL), 'inconclusive models stay in the cache')
+  })
+})
+
 describe('T4 — additive config marker + D-6 parser gate/fallback', () => {
   it('the OpenCode parser fixture accepts the additive availability field', () => {
     // Evidence for AV-AC-6: accepted -> opencode.json (fallback still implemented).

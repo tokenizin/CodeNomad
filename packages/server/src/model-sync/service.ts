@@ -497,6 +497,12 @@ export function applyModelTestResults(
     testedAt: number
     gone?: boolean
     removed?: boolean
+    /**
+     * Provider rejects this model outright (not found/retired/batch-only/
+     * BYOK/privacy-blocked): delete it from the sync cache and record it in
+     * the removed list so re-syncs never re-add or re-test it.
+     */
+    unsupported?: boolean
     /** Explicit availability record, or raw 429/402 headers to normalize. */
     availability?: ModelAvailability
     statusCode?: number
@@ -506,6 +512,7 @@ export function applyModelTestResults(
   const testedPerProvider = new Map<string, number>()
   const gonePerProvider = new Map<string, number>()
   for (const r of results) {
+    if (r.unsupported) continue // endpoint-problem guard counts only probeable models
     testedPerProvider.set(r.providerId, (testedPerProvider.get(r.providerId) ?? 0) + 1)
     if (r.gone) gonePerProvider.set(r.providerId, (gonePerProvider.get(r.providerId) ?? 0) + 1)
   }
@@ -520,6 +527,24 @@ export function applyModelTestResults(
     const entry = syncCache.get(result.providerId)
     if (!entry) continue
     const index = entry.data.models.findIndex((m) => m.id === result.modelId)
+
+    // Unsupported models are deleted outright: removed from the cache AND the
+    // removed list, so syncAllProviders' `removedModels.has(key) continue`
+    // guard keeps them out of every future sync/test run.
+    if (result.unsupported) {
+      if (index >= 0) entry.data.models.splice(index, 1)
+      if (!removedModels.has(`${result.providerId}/${result.modelId}`)) {
+        removedModels.set(`${result.providerId}/${result.modelId}`, {
+          reason: result.errorDetails || "Unsupported model",
+          removedAt: result.testedAt,
+        })
+      }
+      result.removed = true
+      removed++
+      touched.add(result.providerId)
+      continue
+    }
+
     if (index < 0) continue
     touched.add(result.providerId)
 
