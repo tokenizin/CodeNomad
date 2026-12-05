@@ -1,7 +1,7 @@
 ---
 id: SCR-2026-12-05-004
 title: "Local-engine model boundary: never send claude-code-rust/* to OpenCode sessions"
-status: Approved
+status: Implemented
 date: 2026-12-05
 author: product_manager
 reviewer: product_owner (approved 2026-12-05 by explicit implementation directive); architect pre-sync complete 2026-12-05; BA pre-sync complete 2026-12-05
@@ -71,6 +71,6 @@ Evidence is in `tasks/TASK-2026-12-05-016-diagnose-qwen4-claude-code-rust-model-
 
 ## 6. Approval and next gate
 
-- **Status:** Approved by PO 2026-12-05; BA and architect pre-sync complete 2026-12-05. Binding contract in §3 is authoritative for implementation.
-- **Next gate:** implementation task `TASK-2026-12-05-017`; then QA verification, post-task sync, evidence review, commit, and archive.
+- **Status:** Implemented 2026-12-05. `TASK-2026-12-05-017` passed all ACs; QA and Tech Lead sign-offs recorded in the task file; evidence at `evidences/TASK-2026-12-05-017/`.
+- **Next gate:** none. Follow-up (out of scope): config/chore to sync `ollama/qwen4-max:latest` into the effective OpenCode config if the mapped prefix is still rejected live.
 - **Out of scope:** config sync of `qwen4-max:latest`; Rust runner changes; model picker visual work.

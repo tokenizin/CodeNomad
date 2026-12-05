@@ -4,7 +4,7 @@ title: Implement local-engine model boundary helper (claude-code-rust must never
 complexity: standard
 track: implementation
 slice: logic
-status: in_progress
+status: done
 assignee: developer
 scr: SCR-2026-12-05-004
 origin: TASK-2026-12-05-016 (read-only diagnosis); PO-approved implementation directive 2026-12-05
@@ -95,3 +95,10 @@ All ACs satisfied, tests/typecheck green, evidence packet complete, docs/codemap
 - `LOCAL_LLM_ADAPTER_IMPLEMENTATION_NOTES.md` updated with an "Engine boundary rule" section; `codemap.yml` updated with internals entries for the helper and its test file.
 - Verification: 48/48 local-engine tests pass (41 baseline + 7 new); 154/154 workspace tests pass; `npm run typecheck` exits 0. Logs in `evidences/TASK-2026-12-05-017/logs/`.
 - Pre-existing discrepancy fixed: `codemap.yml` had invalid YAML (unquoted colon in the capability-icons description) — quoted the string to make the file parseable.
+
+# Post-Task Sync & Closure (PMA, 2026-12-05)
+
+- **QA Engineer (role: independent evidence/test verification):** APPROVE. Re-ran all three commands live — 48/48 direct local-engine tests, 154/154 workspace tests, 0 skips/failures, `npm run typecheck` exit 0. Confirmed the 7 new tests assert distinct contract branches, the script includes both local-engine test files, and the evidence packet is complete and secret-free.
+- **Tech Lead (role: technical review and direct-path commit authority):** APPROVE. Diff matches SCR §3; all four wiring sites correct; payload shapes, variant gating, persistence and Rust runner paths preserved; docs/codemap accurate; codemap YAML fix valid and scoped. No blocking risks.
+- **PMA closure:** AC-1..AC-8 verified. Documentation closure confirmed (adapter notes + codemap; no new product docs). Evidence packet accepted. Marked `done`; SCR-2026-12-05-004 marked `Implemented`.
+- **Known follow-up (out of scope):** the effective `~/.config/opencode/opencode.json` still lacks `ollama/qwen4-max:latest`; a config/chore task should be scheduled if a live prompt with the mapped prefix is still rejected.
