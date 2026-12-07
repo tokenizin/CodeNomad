@@ -18,6 +18,9 @@ export const SideCarsListCard: Component = () => {
   const [selectedIds, setSelectedIds] = createSignal<Set<string>>(new Set())
   const [workingIds, setWorkingIds] = createSignal<Set<string>>(new Set())
   const [pendingAction, setPendingAction] = createSignal<SideCarAction | null>(null)
+  // True when the running action came from a row button, so the toolbar shows no spinner of its own.
+  const [pendingFromRow, setPendingFromRow] = createSignal(false)
+  const toolbarBusyWith = (action: SideCarAction) => pendingAction() === action && !pendingFromRow()
   const [deletingId, setDeletingId] = createSignal<string | null>(null)
   const [editingId, setEditingId] = createSignal<string | null>(null)
   const [report, setReport] = createSignal<ActionReportLine[]>([])
@@ -79,6 +82,7 @@ export const SideCarsListCard: Component = () => {
     const attemptedIds = targets.map((sidecar) => sidecar.id)
     const namesById = new Map(targets.map((sidecar) => [sidecar.id, sidecar.name]))
     setPendingAction(action)
+    setPendingFromRow(explicitTargets !== undefined)
     setReport([])
     setWorkingIds(new Set(attemptedIds))
 
@@ -101,6 +105,7 @@ export const SideCarsListCard: Component = () => {
       setReport([{ tone: "error", text: error instanceof Error ? error.message : String(error) }])
     } finally {
       setPendingAction(null)
+      setPendingFromRow(false)
       setWorkingIds(new Set<string>())
     }
   }
@@ -162,7 +167,7 @@ export const SideCarsListCard: Component = () => {
                 disabled={busy() || breakdown().startable.length === 0}
                 onClick={() => void runAction("start")}
               >
-                <Show when={pendingAction() === "start"} fallback={<Play class="w-4 h-4" />}>
+                <Show when={toolbarBusyWith("start")} fallback={<Play class="w-4 h-4" />}>
                   <Loader2 class="w-4 h-4 animate-spin" />
                 </Show>
                 <span>
@@ -175,7 +180,7 @@ export const SideCarsListCard: Component = () => {
                 disabled={busy() || breakdown().restartable.length === 0}
                 onClick={() => void runAction("restart")}
               >
-                <Show when={pendingAction() === "restart"} fallback={<RotateCw class="w-4 h-4" />}>
+                <Show when={toolbarBusyWith("restart")} fallback={<RotateCw class="w-4 h-4" />}>
                   <Loader2 class="w-4 h-4 animate-spin" />
                 </Show>
                 <span>
@@ -188,7 +193,7 @@ export const SideCarsListCard: Component = () => {
                 disabled={busy() || breakdown().stoppable.length === 0}
                 onClick={() => void runAction("stop")}
               >
-                <Show when={pendingAction() === "stop"} fallback={<Power class="w-4 h-4" />}>
+                <Show when={toolbarBusyWith("stop")} fallback={<Power class="w-4 h-4" />}>
                   <Loader2 class="w-4 h-4 animate-spin" />
                 </Show>
                 <span>
@@ -258,7 +263,7 @@ export const SideCarsListCard: Component = () => {
                         aria-label={t("sidecars.actions.startOne", { name: sidecar.name })}
                         onClick={() => void runAction("start", [sidecar])}
                       >
-                        <Show when={workingIds().has(sidecar.id) && pendingAction() === "start"} fallback={<Play class="w-4 h-4" />}>
+                        <Show when={workingIds().has(sidecar.id) && pendingAction() === "start" && pendingFromRow()} fallback={<Play class="w-4 h-4" />}>
                           <Loader2 class="w-4 h-4 animate-spin" />
                         </Show>
                       </button>
