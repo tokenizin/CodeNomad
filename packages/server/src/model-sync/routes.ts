@@ -3,6 +3,8 @@ import { createLogger } from "../logger"
 import { syncAllProviders, syncProviderModels, clearSyncCache, getProviderConfigs, getCachedSyncResults, getCachedModelMap, persistSyncedModelsToConfig, applyModelTestResults, getRemovedModels, getRemovedModelKeys, removeSyncedModels, getModelSyncPaths } from "./service"
 import { testModel, testModelsBatch, type TestModelOptions, type ModelTestResult } from "./tester"
 import type { ModelSyncResult } from "./service"
+import { buildAvailableModelsMapping, writeAvailableModelsFile } from "./available-models"
+import { keyRejections } from "./key-rejections"
 
 const log = createLogger({ component: "model-sync-routes" })
 
@@ -106,7 +108,18 @@ export async function handleTestModel(request: Request): Promise<Response> {
   }
 }
 
-// Test multiple models
+/** Available-only mapping built from the current cache; also written to model-sync-available.json. */
+export function currentAvailableModels(options: { write?: boolean } = {}) {
+  const mapping = buildAvailableModelsMapping({
+    results: getCachedSyncResults(),
+    removed: getRemovedModels(),
+    keyRejections: keyRejections.list(),
+  })
+  const file = options.write ? writeAvailableModelsFile(mapping) : null
+  return { ...mapping, file }
+}
+
+// Test multiple models, one provider at a time
 export async function handleTestModelsBatch(request: Request): Promise<Response> {
   try {
     const body = (await request.json()) as TestModelBatchRequest
@@ -120,11 +133,12 @@ export async function handleTestModelsBatch(request: Request): Promise<Response>
     const results = await testModelsBatch(options, body.concurrency)
     const { applied, removed } = applyModelTestResults(results)
     const unsupported = results.filter((r) => r.unsupported).length
+    const skipped = results.filter((r) => r.skipped).length
     log.info(
       `Batch test: ${results.length} results, ${applied} written to sync cache, ` +
-        `${removed} removed (404/410/unsupported: ${unsupported})`,
+        `${removed} removed (404/410/unsupported: ${unsupported}), ${skipped} skipped (API key rejected)`,
     )
-    return Response.json({ results })
+    return Response.json({ results, available: currentAvailableModels({ write: true }) })
   } catch (error) {
     const err = error as Error | unknown
     const message = err instanceof Error ? err.message : "Batch test failed"
@@ -179,6 +193,7 @@ export async function handleGetCachedSync(): Promise<Response> {
     status: string
     errorDetails?: string
     lastTested: number
+    verifiedAt?: number
     availability?: ModelAvailability
   }> = {}
   for (const [key, model] of modelMap.entries()) {
@@ -187,6 +202,7 @@ export async function handleGetCachedSync(): Promise<Response> {
       status: model.status,
       errorDetails: model.errorDetails,
       lastTested: model.lastTested,
+      verifiedAt: model.verifiedAt,
       // T6: additive field — cache -> GET /api/model-sync/cached -> picker.
       availability: model.availability,
     }
@@ -244,6 +260,11 @@ export async function handleModelSyncRoutes(request: Request, path: string): Pro
   // POST /api/model-sync/remove - remove models from the list (persisted)
   if (method === "POST" && path === "/api/model-sync/remove") {
     return handleRemoveModels(request)
+  }
+
+  // GET /api/model-sync/available - only the models whose latest test succeeded, per provider
+  if (method === "GET" && path === "/api/model-sync/available") {
+    return Response.json(currentAvailableModels({ write: true }))
   }
 
   // GET /api/model-sync/removed - models removed after a 404/410, plus where state is stored

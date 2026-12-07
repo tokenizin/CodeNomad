@@ -12,7 +12,7 @@ import { getGoogleModels, transformGoogleModels } from "./providers/google"
 import { getOpenAIModels, transformOpenAIModels } from "./providers/openai"
 import { getNvidiaModels, transformNvidiaModels } from "./providers/nvidia"
 import { getNousModels, transformNousModels } from "./providers/nous"
-import { getOpenCodeGoModels, transformOpenCodeGoModels } from "./providers/opencode-go"
+import { fetchOpenCodeGoModels, getOpenCodeGoModels, transformOpenCodeGoModels } from "./providers/opencode-go"
 import { getOpenRouterFallbackModels, transformOpenRouterFallbackModels } from "./providers/openrouter-fallback"
 import { getOrnithModels, transformOrnithModels } from "./providers/ornith"
 import { getMLXModels, transformMLXModels } from "./providers/mlx"
@@ -31,7 +31,13 @@ import { getGroqModels, probeGroqModels, transformGroqModels } from "./providers
 import { getLongCatModels, transformLongCatModels } from "./providers/longcat"
 import { getVercelModels, probeVercelModels, transformVercelModels } from "./providers/vercel"
 import { getXaiModels, probeXaiModels, transformXaiModels } from "./providers/xai"
-import { getOpencodeModels, probeOpencodeModels, transformOpencodeModels } from "./providers/opencode"
+import {
+  fetchOpencodeLiveModels,
+  getOpencodeModels,
+  transformOpencodeLiveModels,
+  transformOpencodeModels,
+} from "./providers/opencode"
+import { modelCatalogPath } from "./providers/catalog"
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,6 +55,18 @@ export interface SyncedModel {
   lastTested: number
   errorDetails?: string
   source: "config" | "live" | "merged"
+  /**
+   * API surface the provider serves this model on (`chat-completions`,
+   * `messages`, `responses`, ...). Set for the OpenCode endpoints, whose models
+   * are each reachable on exactly one API; the tester routes by it.
+   */
+  apiFormat?: string
+  /**
+   * When the model's reply to the test prompt last acknowledged it. Set only by
+   * a passing model test, cleared by a failing one, kept across re-syncs. The
+   * picker offers a model only while this is set.
+   */
+  verifiedAt?: number
   /** Canonical gating record. Legacy `status` is mirrored, not re-interpreted. */
   availability?: ModelAvailability
 }
@@ -582,6 +600,8 @@ export function applyModelTestResults(
      * the removed list so re-syncs never re-add or re-test it.
      */
     unsupported?: boolean
+    /** The model's reply acknowledged the test prompt (see SyncedModel.verifiedAt). */
+    acknowledged?: boolean
     /** Explicit availability record, or raw 429/402 headers to normalize. */
     availability?: ModelAvailability
     statusCode?: number
@@ -642,6 +662,7 @@ export function applyModelTestResults(
     model.status = result.status
     model.lastTested = result.testedAt
     model.errorDetails = result.status === "available" ? undefined : result.errorDetails
+    model.verifiedAt = result.status === "available" && result.acknowledged ? result.testedAt : undefined
     // T3: carry availability beside the unchanged legacy status. A 429 keeps
     // status "unknown" but now carries reason "rate_limited" (AV-AC-9).
     model.availability = availabilityForResult(result, result.testedAt)
@@ -720,8 +741,11 @@ async function fetchProviderModels(
         break
       }
       case "opencode-go": {
-        const rawModels = getOpenCodeGoModels()
-        models = transformOpenCodeGoModels(rawModels).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+        // Live list first; on failure `getOpenCodeGoModels()` is the offline snapshot.
+        const live = await fetchOpenCodeGoModels(config.apiKey)
+        if (live.error) warnings.push(live.error)
+        const source = live.models ? "live" : "config"
+        models = transformOpenCodeGoModels(getOpenCodeGoModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source }))
         break
       }
       case "openrouter-fallback": {
@@ -797,9 +821,18 @@ async function fetchProviderModels(
         break
       }
       case "opencode": {
-        const probe = await probeOpencodeModels()
-        if (probe.error) warnings.push(probe.error)
-        models = transformOpencodeModels(getOpencodeModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+        // The live list is authoritative (limits/cost/capabilities/API per model);
+        // the models.dev catalog is only the fallback when the endpoint is down.
+        const live = await fetchOpencodeLiveModels(config.apiKey)
+        if (live.models) {
+          models = transformOpencodeLiveModels(live.models).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "live" }))
+        } else {
+          if (live.error) warnings.push(live.error)
+          models = transformOpencodeModels(getOpencodeModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+          if (models.length === 0) {
+            warnings.push(`OpenCode: no models — the live list is unreachable and the local catalog (${modelCatalogPath()}) is missing or has no "opencode" provider`)
+          }
+        }
         break
       }
       default:
@@ -849,6 +882,10 @@ export async function syncProviderModels(
   
   try {
     const liveModels = await fetchProviderModels(config, errors)
+    // A provider that yields nothing must say so; otherwise it silently vanishes from the UI.
+    if (liveModels.length === 0 && errors.length === 0) {
+      errors.push(`${config.name}: provider returned no models`)
+    }
     
     // Create a map of configured models for comparison
     const configuredMap = new Map(configuredModels.map((m) => [`${providerId}/${m.id}`, m]))
@@ -874,6 +911,8 @@ export async function syncProviderModels(
           status: configured.status || "unknown",
           lastTested: configured.lastTested || 0,
           errorDetails: configured.errorDetails,
+          // Only a server-side test verifies a model; client-supplied status never does.
+          verifiedAt: previousMap.get(key)?.verifiedAt,
           source: "merged",
           // T3: never reset a blocked model to bare "unknown" on re-sync.
           availability: resolveAvailability(undefined, configured, Date.now()),
@@ -888,6 +927,7 @@ export async function syncProviderModels(
             status: previous.status || "unknown",
             lastTested: previous.lastTested || 0,
             errorDetails: previous.errorDetails,
+            verifiedAt: previous.verifiedAt,
             // T3: previousMap is the other half of the re-sync preservation.
             availability: resolveAvailability(undefined, previous, Date.now()),
           })

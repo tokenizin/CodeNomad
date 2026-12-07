@@ -31,6 +31,10 @@ export const settingsMessages = {
   "modelSelector.favorite.add": "Add to favorites",
   "modelSelector.favorite.remove": "Remove from favorites",
   "modelSelector.manageProviders": "Manage Providers",
+  "modelSelector.group.expand": "Expand {provider}",
+  "modelSelector.group.collapse": "Collapse {provider}",
+  "modelSelector.unverified.hidden.one": "{count} model hidden until it passes a model test (Settings → Model Sync)",
+  "modelSelector.unverified.hidden.other": "{count} models hidden until they pass a model test (Settings → Model Sync)",
   // ---- Model availability picker (SCR-2026-12-04-001) ----
   "modelSelector.unavailable.disclosure.one": "{count} temporarily unavailable",
   "modelSelector.unavailable.disclosure.other": "{count} temporarily unavailable",
@@ -594,4 +598,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Image",
   "settings.section.modelSync.type.agent": "Agent",
   "settings.section.modelSync.type.custom": "Custom",
+  "settings.section.modelSync.group.expand": "Expand {provider}",
+  "settings.section.modelSync.group.collapse": "Collapse {provider}",
+  "settings.section.modelSync.group.expandAll": "Expand all",
+  "settings.section.modelSync.group.collapseAll": "Collapse all",
+  "settings.section.modelSync.group.count.one": "{count} model",
+  "settings.section.modelSync.group.count.other": "{count} models",
+  "settings.section.modelSync.emptyProviders.title": "Providers that returned no models",
+  "settings.section.modelSync.emptyProviders.noReason": "no reason was reported",
 } as const

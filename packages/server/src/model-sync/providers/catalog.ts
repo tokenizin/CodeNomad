@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs"
+import { readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { ModelCapabilities } from "../../../../ui/src/types/session"
@@ -48,28 +48,55 @@ export function modelCatalogPath(): string {
   return process.env.CODENOMAD_MODELS_CATALOG || join(homedir(), ".cache", "opencode", "models.json")
 }
 
-let cachedPath: string | null = null
+let cachedStamp: string | null = null
 let cachedCatalog: CatalogFile = {}
 
+/** Identity of the catalog file as it is on disk right now: path + mtime + size. */
+function catalogStamp(path: string): string | null {
+  try {
+    const stat = statSync(path)
+    return `${path}:${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return null
+  }
+}
+
 /**
- * Load the models.dev catalog once per process. A missing or unreadable file
- * yields an empty catalog — providers then return no models, which the sync
- * surfaces as an error rather than an unhandled throw.
+ * Load the models.dev catalog, re-reading it whenever the file changes.
+ *
+ * OpenCode rewrites `~/.cache/opencode/models.json` on its own schedule, and a
+ * long-running server often starts before the file exists. Remembering the
+ * first answer for the whole process meant a missing file stayed "empty"
+ * forever (providers silently synced zero models until a restart). A missing or
+ * unreadable file still yields an empty catalog rather than a throw, but that
+ * result is never cached, so the next sync sees the file once it appears.
  */
 export function loadModelCatalog(): CatalogFile {
   const path = modelCatalogPath()
-  if (cachedPath === path) return cachedCatalog
+  const stamp = catalogStamp(path)
+  if (stamp === null) {
+    cachedStamp = null
+    cachedCatalog = {}
+    return cachedCatalog
+  }
+  if (stamp === cachedStamp) return cachedCatalog
   try {
     cachedCatalog = JSON.parse(readFileSync(path, "utf-8")) as CatalogFile
+    cachedStamp = stamp
   } catch {
     cachedCatalog = {}
+    cachedStamp = null
   }
-  cachedPath = path
   return cachedCatalog
 }
 
+/** True when the catalog file exists and is readable JSON (even if it lacks a provider). */
+export function isModelCatalogAvailable(): boolean {
+  return catalogStamp(modelCatalogPath()) !== null && Object.keys(loadModelCatalog()).length > 0
+}
+
 export function resetModelCatalogCache(): void {
-  cachedPath = null
+  cachedStamp = null
   cachedCatalog = {}
 }
 

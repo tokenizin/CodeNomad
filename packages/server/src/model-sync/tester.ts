@@ -3,7 +3,9 @@ import { readFileSync, existsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
-import { findOpencodeJson } from "./service"
+import { findOpencodeJson, getCachedModelMap } from "./service"
+import { keyRejections } from "./key-rejections"
+import { describeVerdict, extractReply, judgeAcknowledgment, type ReplyFormat } from "./reply-check"
 
 export interface ModelTestResult {
   providerId: string
@@ -25,6 +27,19 @@ export interface ModelTestResult {
   unsupported?: boolean
   /** User-facing remediation steps for non-available results (recommendations). */
   recommendations?: string[]
+  /**
+   * No request was sent: this provider's API key was already rejected, so the
+   * model is not retested (and stays out of the available list) until the key
+   * is changed.
+   */
+  skipped?: boolean
+  /** The provider rejected the API key (this test, or an earlier one that was remembered). */
+  keyRejected?: boolean
+  /**
+   * The model's reply to the test prompt acknowledged it ("OK"). Only an
+   * acknowledged result is verified for the picker; a bare HTTP 200 is not.
+   */
+  acknowledged?: boolean
 }
 
 export interface TestModelOptions {
@@ -37,20 +52,23 @@ export interface TestModelOptions {
 
 // OpenCode Go rejects requests without a session header ("Request is missing
 // x-opencode-session and cannot be routed efficiently"). OpenCode sends its
-// session id (ses_...); use one id per server process for test calls.
+// session id (ses_...); use one id per server process for test calls. Zen takes
+// the same header, so both OpenCode endpoints get it.
 const OPENCODE_TEST_SESSION = `ses_${randomUUID().replace(/-/g, "")}`
 
 function providerHeaders(providerId: string): Record<string, string> {
-  return providerId === "opencode-go" ? { "x-opencode-session": OPENCODE_TEST_SESSION } : {}
+  return providerId === "opencode-go" || providerId === "opencode" ? { "x-opencode-session": OPENCODE_TEST_SESSION } : {}
 }
 
 const TEST_PROMPT = "Say 'OK' if you can receive this message."
 const DEFAULT_TIMEOUT = 15_000
+/** Room for a short acknowledgment even from models that spend a few tokens thinking first. */
+const TEST_MAX_TOKENS = 64
 
 /** The exact request body sent for OpenAI-compatible / Anthropic chat tests. */
 export const TEST_REQUEST_BODY = {
   messages: [{ role: "user", content: TEST_PROMPT }],
-  max_tokens: 10,
+  max_tokens: TEST_MAX_TOKENS,
   temperature: 0,
 }
 
@@ -68,6 +86,7 @@ const RECOMMENDATION_DOCS: Record<string, { url: string; label: string }> = {
   nvidia: { url: "https://build.nvidia.com/settings/api-keys", label: "NVIDIA NIM keys" },
   nous: { url: "https://inference-api.nousresearch.com/", label: "Nous Research Inference API" },
   "opencode-go": { url: "https://opencode.ai/docs/go/", label: "OpenCode Go docs" },
+  opencode: { url: "https://opencode.ai/docs/zen/", label: "OpenCode Zen docs" },
   ollama: { url: "https://github.com/ollama/ollama/blob/main/docs/faq.md", label: "Ollama FAQ" },
 }
 
@@ -140,6 +159,17 @@ export function isGoneResponse(httpStatus: number, message: string): boolean {
   return /not found|does not exist|deprecated|no longer|retired|decommission/.test(lower)
 }
 
+const MODEL_UNAVAILABLE =
+  /model[^.\n]{0,60}\bnot supported|not supported (for|by|on) (this |the )?model|unsupported model|does not support this model|model[^.\n]{0,30}\b(unavailable|not available)|no longer available/i
+
+/** True when an auth failure says the key itself is wrong (not a model-level 403 or a missing key). */
+export function isKeyRejection(details: string | undefined): boolean {
+  if (!details || !/^authentication error/i.test(details)) return false
+  const message = details.replace(/^authentication error:\s*/i, "")
+  if (/\bmissing\b|\bno api key\b/i.test(message)) return false
+  return /invalid[ _-]?credential|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|unauthorized|\b401\b|invalid[ _-]?token|expired/i.test(message)
+}
+
 /**
  * Only definite answers about the model make it unselectable: "error" (not
  * found, retired, batch-only, blocked, BYOK) and "insufficient_funds". A
@@ -204,7 +234,9 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("balance") ||
     lower.includes("payment") ||
     lower.includes("402") ||
-    lower.includes("insufficient_funds")
+    lower.includes("insufficient_funds") ||
+    // OpenCode Zen: a free model whose daily allowance is used up (429 FreeUsageLimitError)
+    lower.includes("free usage limit")
   ) {
     return { status: "insufficient_funds", details: message }
   }
@@ -235,6 +267,13 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     return { status: "error", details: `Needs your own provider key (BYOK): ${message}`, unsupported: true }
   }
 
+  // The provider answers for the model but says it cannot serve it:
+  // "Upstream request failed: Model is unavailable.", "model X is not supported",
+  // "no longer available". A bare "503 Service Unavailable" is not about the model.
+  if (MODEL_UNAVAILABLE.test(message)) {
+    return { status: "error", details: `Model unavailable or not supported: ${message}`, unsupported: true }
+  }
+
   // Model retired by the provider
   if (lower.includes("410") || lower.includes("gone")) {
     return { status: "error", details: `Model retired: ${message}`, unsupported: true }
@@ -259,8 +298,8 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("invalid key") ||
     lower.includes("authentication") ||
     lower.includes("api key") ||
-    // OpenRouter's 401 body when no key is sent
-    lower.includes("credentials") ||
+    // OpenRouter's 401 body when no key is sent; OpenCode's 401 body for a wrong key
+    lower.includes("credential") ||
     // Anthropic's 401 body when no key is sent
     lower.includes("header is required")
   ) {
@@ -304,27 +343,66 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
   return { status: "error", details: message }
 }
 
-async function testModelViaOpenAICompatible(options: TestModelOptions): Promise<ModelTestResult> {
+/**
+ * Turn a successful (HTTP 200) response into the test result. The model is
+ * "available" only when its reply acknowledges the prompt; an empty reply is
+ * unverified (could be a token budget spent on reasoning) and a reply that
+ * ignores the prompt is a failure. Neither is `unsupported`, so a later test
+ * can still pass.
+ */
+async function acknowledgmentResult(
+  options: Pick<TestModelOptions, "providerId" | "modelId">,
+  latencyMs: number,
+  format: ReplyFormat,
+  response: Response,
+): Promise<ModelTestResult> {
+  const { providerId, modelId } = options
+  const verdict = judgeAcknowledgment(extractReply(format, await response.json().catch(() => null)))
+  if (verdict.kind === "acknowledged") {
+    return { providerId, modelId, status: "available", latencyMs, testedAt: Date.now(), acknowledged: true }
+  }
+  const status = verdict.kind === "empty" ? "unknown" : "error"
+  const details = describeVerdict(verdict)
+  return {
+    providerId,
+    modelId,
+    status,
+    latencyMs,
+    errorDetails: details,
+    recommendations: buildRecommendations(providerId, status, details),
+    testedAt: Date.now(),
+  }
+}
+
+/** An alternate request for OpenAI-style endpoints that are not /chat/completions. */
+interface OpenAIStyleRequest {
+  path: string
+  body: Record<string, unknown>
+}
+
+async function testModelViaOpenAICompatible(options: TestModelOptions, request?: OpenAIStyleRequest): Promise<ModelTestResult> {
   const { providerId, modelId, apiKey, baseUrl, timeoutMs = DEFAULT_TIMEOUT } = options
   const startTime = Date.now()
+  const path = request?.path ?? "/chat/completions"
+  const body = request?.body ?? {
+    model: modelId,
+    messages: [{ role: "user", content: TEST_PROMPT }],
+    max_tokens: TEST_MAX_TOKENS,
+    temperature: 0,
+  }
   
   try {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
     
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
         ...providerHeaders(providerId),
       },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: "user", content: TEST_PROMPT }],
-        max_tokens: 10,
-        temperature: 0,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
     
@@ -350,14 +428,8 @@ async function testModelViaOpenAICompatible(options: TestModelOptions): Promise<
       return result
     }
 
-    // Success
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    // A 200 only means the endpoint answered: the reply must acknowledge the prompt.
+    return acknowledgmentResult(options, latencyMs, request?.path === "/responses" ? "responses" : "chat-completions", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -395,7 +467,7 @@ async function testModelViaAnthropic(options: TestModelOptions): Promise<ModelTe
       },
       body: JSON.stringify({
         model: modelId,
-        max_tokens: 10,
+        max_tokens: TEST_MAX_TOKENS,
         messages: [{ role: "user", content: TEST_PROMPT }],
       }),
       signal: controller.signal,
@@ -423,13 +495,7 @@ async function testModelViaAnthropic(options: TestModelOptions): Promise<ModelTe
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "messages", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -462,7 +528,7 @@ async function testModelViaGoogle(options: TestModelOptions): Promise<ModelTestR
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: TEST_PROMPT }] }],
-        generationConfig: { maxOutputTokens: 10, temperature: 0 },
+        generationConfig: { maxOutputTokens: TEST_MAX_TOKENS, temperature: 0 },
       }),
       signal: controller.signal,
     })
@@ -489,13 +555,7 @@ async function testModelViaGoogle(options: TestModelOptions): Promise<ModelTestR
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "google", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -546,7 +606,7 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
         model: modelId,
         prompt: TEST_PROMPT,
         stream: false,
-        options: { num_predict: 10, temperature: 0 },
+        options: { num_predict: TEST_MAX_TOKENS, temperature: 0 },
       }),
       signal: controller.signal,
     })
@@ -560,7 +620,9 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
       // Embedding models can't generate text; check them with /api/embed instead
       if (String(errorMessage).includes("does not support generate")) {
         if (await testOllamaEmbedding(baseUrl, modelId, timeoutMs)) {
-          return { providerId, modelId, status: "available", latencyMs: Date.now() - startTime, testedAt: Date.now() }
+          // An embedding model cannot answer the prompt, so it is not a chat model for the picker.
+          const details = "Not verified: embedding model, it cannot acknowledge a chat prompt"
+          return { providerId, modelId, status: "unknown", latencyMs: Date.now() - startTime, errorDetails: details, testedAt: Date.now() }
         }
       }
       const { status, details, unsupported } = classifyError(new Error(errorMessage))
@@ -579,13 +641,7 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "ollama", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -612,6 +668,7 @@ const PROVIDER_KEY_ENV: Record<string, string[]> = {
   nvidia: ["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
   nous: ["NOUS_API_KEY"],
   "opencode-go": ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
+  opencode: ["OPENCODE_API_KEY"],
 }
 
 type ProviderSettings = { apiKey?: string; baseURL?: string }
@@ -693,9 +750,49 @@ function resolveBaseUrl(providerId: string, baseUrl?: string): string {
   return url
 }
 
-// OpenCode Go serves Qwen and MiniMax models only in Anthropic /messages format
-function usesAnthropicFormat(providerId: string, modelId: string): boolean {
-  return providerId === "opencode-go" && /^(qwen|minimax)/i.test(modelId)
+/**
+ * The API surface a model is reachable on. OpenCode serves each model on one
+ * API (`chat-completions`, `messages`, `responses`, ...) and answers a request
+ * on any other with an error, so the synced `apiFormat` (the live list's
+ * `recommended_api`) decides the endpoint. Without a synced value, fall back to
+ * the old OpenCode Go name heuristic (Qwen/MiniMax via /messages), then to
+ * chat-completions, which every other provider here uses.
+ */
+export function resolveApiFormat(providerId: string, modelId: string): string {
+  const synced = getCachedModelMap().get(`${providerId}/${modelId}`)?.apiFormat
+  if (synced) return synced
+  if (providerId === "opencode-go" && /^(qwen|minimax)/i.test(modelId)) return "messages"
+  return "chat-completions"
+}
+
+/** Test a model on the endpoint its API format names. */
+function testModelViaApiFormat(options: TestModelOptions, apiFormat: string): Promise<ModelTestResult> {
+  switch (apiFormat) {
+    case "chat-completions":
+      return testModelViaOpenAICompatible(options)
+    case "messages":
+      return testModelViaAnthropic(options)
+    case "responses":
+      // max_output_tokens has a floor of 16 on the Responses API.
+      return testModelViaOpenAICompatible(options, {
+        path: "/responses",
+        body: { model: options.modelId, input: TEST_PROMPT, max_output_tokens: TEST_MAX_TOKENS },
+      })
+    default: {
+      // e.g. Gemini "interactions"/"generate-content": no probe for it yet. Say
+      // so rather than send a request that can only fail and mislabel the model.
+      const details = `Not verified: the "${apiFormat}" API is not supported by the model tester yet`
+      return Promise.resolve({
+        providerId: options.providerId,
+        modelId: options.modelId,
+        status: "unknown",
+        latencyMs: 0,
+        errorDetails: details,
+        recommendations: buildRecommendations(options.providerId, "unknown", details),
+        testedAt: Date.now(),
+      })
+    }
+  }
 }
 
 export async function testModel(rawOptions: TestModelOptions): Promise<ModelTestResult> {
@@ -721,6 +818,29 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
     }
   }
   
+  // This exact key was already rejected by the provider: sending more requests
+  // can only fail, and the models say nothing about their own availability.
+  // Skip until the key changes (the store drops the entry when it sees a new key).
+  if (options.apiKey && PROVIDER_KEY_ENV[providerId]) {
+    const rejection = keyRejections.find(providerId, options.apiKey)
+    if (rejection) {
+      const details =
+        `Authentication error: API key rejected on ${new Date(rejection.rejectedAt).toISOString()} ` +
+        `(${rejection.reason}); not retested until the key is changed`
+      return {
+        providerId,
+        modelId: options.modelId,
+        status: "unknown",
+        latencyMs: 0,
+        errorDetails: details,
+        recommendations: buildRecommendations(providerId, "unknown", details),
+        testedAt: Date.now(),
+        skipped: true,
+        keyRejected: true,
+      }
+    }
+  }
+
   // Set testing status immediately
   const testingResult: ModelTestResult = {
     providerId,
@@ -739,14 +859,13 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
       case "nvidia":
       case "nous":
       case "opencode-go":
+      case "opencode":
       case "openrouter-fallback":
       case "ornith":
       case "mlx":
       case "mlx-deepseek": {
         const baseUrl = resolveBaseUrl(providerId, options.baseUrl)
-        result = usesAnthropicFormat(providerId, options.modelId)
-          ? await testModelViaAnthropic({ ...options, baseUrl })
-          : await testModelViaOpenAICompatible({ ...options, baseUrl })
+        result = await testModelViaApiFormat({ ...options, baseUrl }, resolveApiFormat(providerId, options.modelId))
         break
       }
       case "anthropic":
@@ -758,10 +877,27 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
       case "ollama":
         result = await testModelViaOllama(options)
         break
-      default:
-        throw new Error(`Unsupported provider for testing: ${providerId}`)
+      default: {
+        // No tester for this provider (yet): the model is unverified, not broken.
+        // "error" would hide it from the picker for a limitation of this tool.
+        const details = `Not verified: the model tester does not support provider "${providerId}" yet`
+        return {
+          providerId,
+          modelId: options.modelId,
+          status: "unknown",
+          latencyMs: 0,
+          errorDetails: details,
+          recommendations: buildRecommendations(providerId, "unknown", details),
+          testedAt: Date.now(),
+        }
+      }
     }
-    
+
+    if (options.apiKey && PROVIDER_KEY_ENV[providerId] && result.status === "unknown" && isKeyRejection(result.errorDetails)) {
+      keyRejections.record(providerId, options.apiKey, result.errorDetails!.replace(/^authentication error:\s*/i, "").slice(0, 160))
+      result.keyRejected = true
+    }
+
     return result
   } catch (error) {
     return {
@@ -787,6 +923,8 @@ function getBaseUrlForProvider(providerId: string): string {
       return "https://inference-api.nousresearch.com/v1"
     case "opencode-go":
       return "https://opencode.ai/zen/go/v1"
+    case "opencode":
+      return "https://opencode.ai/zen/v1"
     case "openrouter-fallback":
       return "http://127.0.0.1:11436/v1"
     case "ornith":
@@ -800,30 +938,41 @@ function getBaseUrlForProvider(providerId: string): string {
   }
 }
 
-// Batch test multiple models with concurrency control.
-// Ollama models run one at a time in their own lane: loading several local
-// models at once makes them all time out.
+/**
+ * Batch test, one provider at a time.
+ *
+ * Providers run strictly in sequence (first-seen order) so a rate limit, a
+ * rejected key or a slow local server on one provider cannot disturb another.
+ * Within a provider up to `concurrency` models run together, except Ollama,
+ * which loads one local model at a time (several at once make them all time
+ * out). Once a provider rejects its key, `testModel` skips that provider's
+ * remaining models without sending anything. Results come back in input order.
+ */
 export async function testModelsBatch(
   options: TestModelOptions[],
-  concurrency = 3
+  concurrency = 3,
+  onProviderDone?: (providerId: string, results: ModelTestResult[]) => void,
 ): Promise<ModelTestResult[]> {
-  const results: ModelTestResult[] = []
-  const localQueue = options.filter((o) => o.providerId === "ollama")
-  const remoteQueue = options.filter((o) => o.providerId !== "ollama")
+  const results: ModelTestResult[] = new Array(options.length)
+  const byProvider = new Map<string, number[]>()
+  options.forEach((option, index) => {
+    const indexes = byProvider.get(option.providerId)
+    if (indexes) indexes.push(index)
+    else byProvider.set(option.providerId, [index])
+  })
 
-  async function worker(queue: TestModelOptions[]): Promise<void> {
-    while (queue.length > 0) {
-      const option = queue.shift()
-      if (!option) break
-      results.push(await testModel(option))
-    }
+  for (const [providerId, indexes] of byProvider) {
+    const queue = [...indexes]
+    const lanes = providerId === "ollama" ? 1 : Math.min(Math.max(1, concurrency), queue.length)
+    await Promise.all(
+      Array.from({ length: lanes }, async () => {
+        for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
+          results[index] = await testModel(options[index])
+        }
+      }),
+    )
+    onProviderDone?.(providerId, indexes.map((index) => results[index]))
   }
-
-  const workers = [
-    ...Array.from({ length: Math.min(Math.max(1, concurrency), remoteQueue.length) }, () => worker(remoteQueue)),
-    ...(localQueue.length > 0 ? [worker(localQueue)] : []),
-  ]
-  await Promise.all(workers)
 
   return results
 }

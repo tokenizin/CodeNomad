@@ -10,6 +10,7 @@ import {
   catalogCapabilities,
   getCatalogModel,
   getCatalogProviderModels,
+  isModelCatalogAvailable,
   loadModelCatalog,
   modelCatalogPath,
   probeOpenAICompatibleModels,
@@ -223,6 +224,30 @@ describe("catalog loader", () => {
     process.env.CODENOMAD_MODELS_CATALOG = join(dir, "models.json")
     resetModelCatalogCache()
     assert.equal(getCatalogProviderModels("groq").length, 3)
+  })
+
+  // Regression: a server that started before OpenCode wrote models.json cached
+  // the empty result for its whole lifetime, so catalog providers (opencode
+  // included) synced zero models until a restart.
+  it("picks up a catalog file that appears after a failed first read, and edits to it", () => {
+    const late = join(dir, "late.json")
+    process.env.CODENOMAD_MODELS_CATALOG = late
+    resetModelCatalogCache()
+    assert.deepEqual(getCatalogProviderModels("groq"), [], "missing at first")
+    assert.equal(isModelCatalogAvailable(), false)
+
+    writeFileSync(late, JSON.stringify({ groq: { models: { a: { name: "A" } } } }))
+    assert.deepEqual(getCatalogProviderModels("groq").map((m) => m.id), ["a"], "found once written, no reset needed")
+    assert.equal(isModelCatalogAvailable(), true)
+
+    writeFileSync(late, JSON.stringify({ groq: { models: { a: { name: "A" }, b: { name: "B" } } } }))
+    assert.deepEqual(getCatalogProviderModels("groq").map((m) => m.id), ["a", "b"], "re-read after the file changes")
+
+    writeFileSync(late, "{ not json")
+    assert.deepEqual(getCatalogProviderModels("groq"), [], "unreadable degrades to empty, not a throw")
+
+    process.env.CODENOMAD_MODELS_CATALOG = join(dir, "models.json")
+    resetModelCatalogCache()
   })
 })
 

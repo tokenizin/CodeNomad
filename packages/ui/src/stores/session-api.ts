@@ -1107,6 +1107,7 @@ async function fetchProviders(instanceId: string): Promise<void> {
       status: string
       errorDetails?: string
       lastTested: number
+      verifiedAt?: number
       availability?: ModelAvailability
     }> = {}
     // "providerId/modelId" keys the user removed in the Model Sync dialog.
@@ -1148,6 +1149,7 @@ async function fetchProviders(instanceId: string): Promise<void> {
           ),
           status: syncEntry?.status as any,
           lastTested: syncEntry?.lastTested,
+          verifiedAt: syncEntry?.verifiedAt,
           errorDetails: syncEntry?.errorDetails,
           // T6: carry the cache's availability record unchanged into Model.
           availability: availabilityFromCachedModel(syncEntry),
