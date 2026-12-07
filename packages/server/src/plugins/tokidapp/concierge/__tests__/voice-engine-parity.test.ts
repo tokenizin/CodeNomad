@@ -13,7 +13,7 @@
  */
 
 import { describe, test, expect } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 const DIR = join(import.meta.dir, "..")
@@ -24,6 +24,19 @@ const ENGINE_SOURCES: Record<string, string> = {
   deepgram: "deepgram-realtime.ts",
   ornith: "ornith-realtime.ts",
   local: "voice-speech-orchestrator.ts",
+}
+
+/**
+ * An engine's source is its entry file plus the sibling modules split out of it
+ * (`openai-realtime.ts` + `openai-realtime-*.ts`), so moving code between them
+ * does not break these checks. Entry file first, siblings in name order.
+ */
+function readEngineSource(file: string): string {
+  const stem = file.replace(/\.ts$/, "")
+  const siblings = readdirSync(DIR)
+    .filter((name) => name.startsWith(`${stem}-`) && name.endsWith(".ts") && !name.endsWith(".test.ts"))
+    .sort()
+  return [file, ...siblings].map((name) => readFileSync(join(DIR, name), "utf8")).join("\n")
 }
 
 /** Fields without which the downstream writes are skipped or unattributed. */
@@ -52,7 +65,7 @@ function endCallBody(source: string): string | null {
 describe("every voice engine feeds the session-end hook equally", () => {
   for (const [engine, file] of Object.entries(ENGINE_SOURCES)) {
     test(`${engine} (${file}) passes every attribution field`, () => {
-      const body = endCallBody(readFileSync(join(DIR, file), "utf8"))
+      const body = endCallBody(readEngineSource(file))
       expect(body).not.toBeNull()
       expect(body).toContain(`engine: "${engine}"`)
 
@@ -68,7 +81,7 @@ describe("every voice engine feeds the session-end hook equally", () => {
 
   test("every engine opens an agent-session row at connect", () => {
     for (const [engine, file] of Object.entries(ENGINE_SOURCES)) {
-      const source = readFileSync(join(DIR, file), "utf8")
+      const source = readEngineSource(file)
       expect(
         calls(source, "openVoiceAgentSession"),
         `${engine} (${file}) never opens an agent-session row, so its end hook has nothing to close`,
@@ -78,7 +91,7 @@ describe("every voice engine feeds the session-end hook equally", () => {
 
   test("every engine meters its generations", () => {
     for (const [engine, file] of Object.entries(ENGINE_SOURCES)) {
-      const source = readFileSync(join(DIR, file), "utf8")
+      const source = readEngineSource(file)
       expect(
         calls(source, "meterVoiceTurn"),
         `${engine} (${file}) never records usage — its sessions would bill as zero`,
@@ -91,7 +104,7 @@ describe("every voice engine feeds the session-end hook equally", () => {
     // one event. Only one should arrive — but if both ever did, a generated key
     // would put two rows in the ledger for a single turn. The provider's own id
     // is what lets the unique index reject the second.
-    const source = readFileSync(join(DIR, "openai-realtime.ts"), "utf8")
+    const source = readEngineSource("openai-realtime.ts")
     const [call] = source.match(/meterVoiceTurn\(\{[\s\S]*?\n\s*\}\)/g) ?? []
     expect(call).toBeDefined()
     expect(
@@ -110,7 +123,7 @@ describe("every voice engine feeds the session-end hook equally", () => {
     // better than even odds inside 40 turns, and recordAiUsage treats a
     // collision as "already recorded", so the turn would bill nothing.
     for (const file of ["deepgram-realtime.ts", "ornith-realtime.ts", "voice-speech-orchestrator.ts"]) {
-      const source = readFileSync(join(DIR, file), "utf8")
+      const source = readEngineSource(file)
       const meterCalls = source.match(/meterVoiceTurn\(\{[\s\S]*?\n\s*\}\)/g) ?? []
       expect(meterCalls.length).toBeGreaterThan(0)
       for (const call of meterCalls) {
@@ -127,7 +140,7 @@ describe("every voice engine feeds the session-end hook equally", () => {
     // so `session.lastModelUsed` is the *previous* turn's model at best. The
     // model must come from the response that was actually generated.
     for (const [engine, file] of Object.entries(ENGINE_SOURCES)) {
-      const source = readFileSync(join(DIR, file), "utf8")
+      const source = readEngineSource(file)
       const meterCalls = source.match(/meterVoiceTurn\(\{[\s\S]*?\n\s*\}\)/g) ?? []
       for (const call of meterCalls) {
         expect(
