@@ -204,6 +204,8 @@ export interface Model {
   capabilities?: ModelCapabilities
   status?: ModelStatus
   lastTested?: number
+  /** Epoch ms of the last model test whose reply acknowledged the test prompt. */
+  verifiedAt?: number
   errorDetails?: string
   availability?: ModelAvailability
 }

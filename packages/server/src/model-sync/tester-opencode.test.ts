@@ -37,6 +37,14 @@ const GO_BODY = {
   ],
 }
 
+/** A well-formed "OK" reply on the API surface the URL names. */
+const replyFor = (url: string) =>
+  url.endsWith("/messages")
+    ? { content: [{ type: "text", text: "OK" }], stop_reason: "end_turn" }
+    : url.endsWith("/responses")
+      ? { output: [{ type: "message", content: [{ type: "output_text", text: "OK" }] }] }
+      : { choices: [{ message: { content: "OK" }, finish_reason: "stop" }] }
+
 const realFetch = globalThis.fetch
 let calls: Array<{ url: string; body: any; headers: Headers }> = []
 
@@ -49,7 +57,7 @@ before(async () => {
       return Response.json(GO_BODY)
     }
     calls.push({ url, body: init?.body ? JSON.parse(String(init.body)) : null, headers: new Headers(init?.headers) })
-    return Response.json({ ok: true })
+    return Response.json(replyFor(url))
   }) as typeof fetch
   await service.syncProviderModels("opencode-go", [])
   await service.syncProviderModels("opencode", [])

@@ -1,7 +1,7 @@
 import { Combobox } from "@kobalte/core/combobox"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { providers, fetchProviders, sessions } from "../stores/sessions"
-import { ChevronDown, PlugZap, Star, Cpu, Image, Video, Brain, Music, Cloud, Gift, AlertCircle, AlertTriangle, CheckCircle, Lock, Zap, Eye, Mic, Globe, Info } from "lucide-solid"
+import { ChevronDown, ChevronRight, PlugZap, Star, Cpu, Image, Video, Brain, Music, Cloud, Gift, AlertCircle, AlertTriangle, CheckCircle, Lock, Zap, Eye, Mic, Globe, Info } from "lucide-solid"
 import type { Model, ModelStatus } from "../types/session"
 import { useI18n } from "../lib/i18n"
 import { CapabilityIcons } from "./model-selector/capability-icons.tsx"
@@ -15,6 +15,7 @@ import {
   disclosureKey,
   formatWait,
   isUnavailableForPicker,
+  isVerifiedForPicker,
   remainsHiddenAfterWait,
   resolveAutoSwitch,
   sortModelsByContext,
@@ -22,6 +23,7 @@ import {
   unavailableEntries,
   unavailableReasonKey,
 } from "../lib/model-sync/picker-options"
+import { toggleCollapsed } from "../lib/model-sync/provider-groups"
 import { getLogger } from "../lib/logger"
 import { uiState, toggleFavoriteModelPreference } from "../stores/preferences"
 import { ProviderManagerModal } from "./provider-auth/provider-manager-modal"
@@ -129,6 +131,8 @@ export default function ModelSelector(props: ModelSelectorProps) {
   const [initialQueryReady, setInitialQueryReady] = createSignal(false)
   const [inputValue, setInputValue] = createSignal("")
   const [providersModalOpen, setProvidersModalOpen] = createSignal(false)
+  // Collapsed provider groups (absent = expanded). Searching always shows matches.
+  const [collapsedProviders, setCollapsedProviders] = createSignal<ReadonlySet<string>>(new Set())
   // Capability toggle filters
   const [capFilterTools, setCapFilterTools] = createSignal(false)
   const [capFilterImage, setCapFilterImage] = createSignal(false)
@@ -196,8 +200,14 @@ export default function ModelSelector(props: ModelSelectorProps) {
 
   // No clock reading here: the option list never changes on a tick, only the
   // disclosure's wait text does. A sync (not time) is the only recovery event.
+  // Only models whose reply to the test prompt was acknowledged are offered.
   const allModels = createMemo<FlatModel[]>(() =>
-    rawModels().filter((model) => !remainsHiddenAfterWait(model, 0, false)),
+    rawModels().filter((model) => !remainsHiddenAfterWait(model, 0, false) && isVerifiedForPicker(model)),
+  )
+
+  // Models left out for want of a passing test (blocked ones have their own disclosure).
+  const unverifiedCount = createMemo(
+    () => rawModels().filter((model) => !isUnavailableForPicker(model) && !isVerifiedForPicker(model)).length,
   )
 
   // D-3: numeric limit.context descending, no-context last, compareIds ties.
@@ -311,6 +321,9 @@ export default function ModelSelector(props: ModelSelectorProps) {
     return sortProviderGroupsByContext(Array.from(groups.values()))
   })
 
+  const groupCounts = createMemo(() => new Map(groupedVisibleOptions().map((group) => [group.providerId, group.models.length])))
+  const isGroupCollapsed = (providerId: string) => !searchActive() && collapsedProviders().has(providerId)
+
   const pickerOptions = createMemo<PickerOption[]>(() =>
     groupedVisibleOptions().flatMap((group) => [
       {
@@ -320,7 +333,7 @@ export default function ModelSelector(props: ModelSelectorProps) {
         providerName: group.providerName,
         searchText: `${group.providerName} ${group.providerId}`,
       },
-      ...group.models,
+      ...(isGroupCollapsed(group.providerId) ? [] : group.models),
     ]),
   )
 
@@ -489,10 +502,35 @@ export default function ModelSelector(props: ModelSelectorProps) {
             const header = itemProps.item.rawValue
             return (
               <li class="selector-section" role="presentation">
-                <span class="selector-section-title" title={header.providerId}>
-                  {header.providerName}
-                  {header.providerName !== header.providerId && <span dir="ltr"> · {header.providerId}</span>}
-                </span>
+                <button
+                  type="button"
+                  class="selector-section-toggle"
+                  aria-expanded={!isGroupCollapsed(header.providerId)}
+                  aria-label={t(
+                    isGroupCollapsed(header.providerId) ? "modelSelector.group.expand" : "modelSelector.group.collapse",
+                    { provider: header.providerName },
+                  )}
+                  onPointerDown={preventListboxPress}
+                  onPointerUp={preventListboxPress}
+                  onMouseDown={preventListboxPress}
+                  onMouseUp={preventListboxPress}
+                  onClick={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setCollapsedProviders((current) => toggleCollapsed(current, header.providerId))
+                  }}
+                >
+                  {isGroupCollapsed(header.providerId) ? (
+                    <ChevronRight class="selector-section-chevron" />
+                  ) : (
+                    <ChevronDown class="selector-section-chevron" />
+                  )}
+                  <span class="selector-section-title" title={header.providerId}>
+                    {header.providerName}
+                    {header.providerName !== header.providerId && <span dir="ltr"> · {header.providerId}</span>}
+                  </span>
+                  <span class="selector-section-count">{groupCounts().get(header.providerId) ?? 0}</span>
+                </button>
               </li>
             )
           }
@@ -707,6 +745,13 @@ export default function ModelSelector(props: ModelSelectorProps) {
               </button>
             </div>
             <Combobox.Listbox ref={listboxRef} class="selector-listbox" />
+            {unverifiedCount() > 0 && (
+              <div class="selector-unverified-notice" role="status">
+                {t(unverifiedCount() === 1 ? "modelSelector.unverified.hidden.one" : "modelSelector.unverified.hidden.other", {
+                  count: unverifiedCount(),
+                })}
+              </div>
+            )}
             {/* Read-only, collapsed and outside the listbox: never searched,
                 never favoriteable, never keyboard-selectable, never counted. */}
             {hiddenModels().length > 0 && (

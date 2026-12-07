@@ -4,6 +4,8 @@ import { join } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
 import { findOpencodeJson, getCachedModelMap } from "./service"
+import { keyRejections } from "./key-rejections"
+import { describeVerdict, extractReply, judgeAcknowledgment, type ReplyFormat } from "./reply-check"
 
 export interface ModelTestResult {
   providerId: string
@@ -25,6 +27,19 @@ export interface ModelTestResult {
   unsupported?: boolean
   /** User-facing remediation steps for non-available results (recommendations). */
   recommendations?: string[]
+  /**
+   * No request was sent: this provider's API key was already rejected, so the
+   * model is not retested (and stays out of the available list) until the key
+   * is changed.
+   */
+  skipped?: boolean
+  /** The provider rejected the API key (this test, or an earlier one that was remembered). */
+  keyRejected?: boolean
+  /**
+   * The model's reply to the test prompt acknowledged it ("OK"). Only an
+   * acknowledged result is verified for the picker; a bare HTTP 200 is not.
+   */
+  acknowledged?: boolean
 }
 
 export interface TestModelOptions {
@@ -47,11 +62,13 @@ function providerHeaders(providerId: string): Record<string, string> {
 
 const TEST_PROMPT = "Say 'OK' if you can receive this message."
 const DEFAULT_TIMEOUT = 15_000
+/** Room for a short acknowledgment even from models that spend a few tokens thinking first. */
+const TEST_MAX_TOKENS = 64
 
 /** The exact request body sent for OpenAI-compatible / Anthropic chat tests. */
 export const TEST_REQUEST_BODY = {
   messages: [{ role: "user", content: TEST_PROMPT }],
-  max_tokens: 10,
+  max_tokens: TEST_MAX_TOKENS,
   temperature: 0,
 }
 
@@ -103,6 +120,11 @@ export function buildRecommendations(
     out.push("The provider returned a 5xx server error. Retry later; if it persists check the provider status page.")
   } else if (status === "unknown" && lower.startsWith("network error")) {
     out.push("Network unreachable. Verify connectivity and the provider base URL, then test again.")
+  } else if (status === "insufficient_funds" && lower.startsWith("usage limit reached")) {
+    out.push("The daily/weekly/monthly allowance for this key or plan is used up. Wait for the limit to reset, upgrade the plan, or switch to another key or provider.")
+    if (keyDocs) out.push(`Check usage and limits at ${keyDocs.label}: ${keyDocs.url}`)
+  } else if (status === "error" && lower.startsWith("desktop app only")) {
+    out.push("The provider only serves this model through its own desktop app / first-party client, so it cannot be called from here. Use it in that app, or remove it from the model list.")
   } else if (status === "insufficient_funds") {
     if (keyDocs) out.push(`Add credits / update billing at ${keyDocs.label}: ${keyDocs.url}`)
     out.push("The provider account has no usable credits or quota. Top up or switch to a key with access to this model.")
@@ -137,6 +159,17 @@ export function isGoneResponse(httpStatus: number, message: string): boolean {
   return /not found|does not exist|deprecated|no longer|retired|decommission/.test(lower)
 }
 
+const MODEL_UNAVAILABLE =
+  /model[^.\n]{0,60}\bnot supported|not supported (for|by|on) (this |the )?model|unsupported model|does not support this model|model[^.\n]{0,30}\b(unavailable|not available)|no longer available/i
+
+/** True when an auth failure says the key itself is wrong (not a model-level 403 or a missing key). */
+export function isKeyRejection(details: string | undefined): boolean {
+  if (!details || !/^authentication error/i.test(details)) return false
+  const message = details.replace(/^authentication error:\s*/i, "")
+  if (/\bmissing\b|\bno api key\b/i.test(message)) return false
+  return /invalid[ _-]?credential|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|unauthorized|\b401\b|invalid[ _-]?token|expired/i.test(message)
+}
+
 /**
  * Only definite answers about the model make it unselectable: "error" (not
  * found, retired, batch-only, blocked, BYOK) and "insufficient_funds". A
@@ -145,10 +178,53 @@ export function isGoneResponse(httpStatus: number, message: string): boolean {
  * errorDetails. "error" hides a model from the picker and drops it from
  * favourites, so a test run without keys must not produce it.
  */
+/**
+ * The provider says a daily/weekly/monthly allowance is used up ("daily limit
+ * reached", "monthly quota exceeded", 429 "…per day…"). Different from a
+ * transient rate limit: it stays blocked until the period resets. Requires an
+ * explicit period word so a bare "quota exceeded" keeps its billing meaning.
+ */
+const PERIOD_LIMIT_PATTERNS: readonly RegExp[] = [
+  /\b(daily|weekly|monthly)\s+(usage\s+|request\s+|token\s+|message\s+|free\s+)?(limit|quota|cap|allowance|allocation)\b/i,
+  /\b(limit|quota|cap|allowance)\b[^.]{0,40}\b(per|for the|this)\s+(day|week|month)\b/i,
+  /\b(reached|exceeded|exhausted|used up|hit)\b[^.]{0,40}\b(daily|weekly|monthly)\b/i,
+  /\b(daily|weekly|monthly)\b[^.]{0,40}\b(reached|exceeded|exhausted|used up|depleted)\b/i,
+]
+
+/**
+ * The model exists but the provider only serves it through its own desktop
+ * app / first-party client (OAuth "only authorized for use with Claude Code",
+ * "only available in the desktop app"), so API calls from here can never work.
+ */
+const DESKTOP_ONLY_PATTERNS: readonly RegExp[] = [
+  /\bonly\s+(be\s+)?(authori[sz]ed|available|supported|permitted|allowed|accessible|usable|works?)\b[^.]{0,60}\b(desktop|native app|official (app|client)|claude code|codex|cli)\b/i,
+  /\b(desktop|native)\s+(app|application|client)\b[^.]{0,40}\b(only|required)\b/i,
+  /\b(requires?|use)\s+(the\s+)?(official\s+)?(desktop|native)\s+(app|application|client)\b/i,
+  /\bnot\s+(available|supported)\s+(via|through|in|over)\s+(the\s+)?api\b/i,
+]
+
+/** Which period an allowance message refers to, for the details prefix. */
+function limitPeriod(message: string): string {
+  const match = message.match(/\b(daily|weekly|monthly|day|week|month)\b/i)
+  const word = match?.[1]?.toLowerCase() ?? "usage"
+  return ({ day: "daily", week: "weekly", month: "monthly" } as Record<string, string>)[word] ?? word
+}
+
 export function classifyError(error: unknown): { status: ModelStatus; details: string; unsupported?: boolean } {
   const message = error instanceof Error ? error.message : String(error)
   const lower = message.toLowerCase()
-  
+
+  // Desktop-app-only models: usable only inside the provider's own client.
+  // Kept (not `unsupported`) so the user can see and bulk-remove them.
+  if (DESKTOP_ONLY_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { status: "error", details: `Desktop app only: ${message}` }
+  }
+
+  // Daily/weekly/monthly allowance exhausted: blocked until the period resets.
+  if (PERIOD_LIMIT_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { status: "insufficient_funds", details: `Usage limit reached (${limitPeriod(message)}): ${message}` }
+  }
+
   // Insufficient funds / billing errors
   if (
     lower.includes("insufficient") ||
@@ -158,7 +234,9 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("balance") ||
     lower.includes("payment") ||
     lower.includes("402") ||
-    lower.includes("insufficient_funds")
+    lower.includes("insufficient_funds") ||
+    // OpenCode Zen: a free model whose daily allowance is used up (429 FreeUsageLimitError)
+    lower.includes("free usage limit")
   ) {
     return { status: "insufficient_funds", details: message }
   }
@@ -189,6 +267,13 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     return { status: "error", details: `Needs your own provider key (BYOK): ${message}`, unsupported: true }
   }
 
+  // The provider answers for the model but says it cannot serve it:
+  // "Upstream request failed: Model is unavailable.", "model X is not supported",
+  // "no longer available". A bare "503 Service Unavailable" is not about the model.
+  if (MODEL_UNAVAILABLE.test(message)) {
+    return { status: "error", details: `Model unavailable or not supported: ${message}`, unsupported: true }
+  }
+
   // Model retired by the provider
   if (lower.includes("410") || lower.includes("gone")) {
     return { status: "error", details: `Model retired: ${message}`, unsupported: true }
@@ -213,8 +298,8 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("invalid key") ||
     lower.includes("authentication") ||
     lower.includes("api key") ||
-    // OpenRouter's 401 body when no key is sent
-    lower.includes("credentials") ||
+    // OpenRouter's 401 body when no key is sent; OpenCode's 401 body for a wrong key
+    lower.includes("credential") ||
     // Anthropic's 401 body when no key is sent
     lower.includes("header is required")
   ) {
@@ -258,6 +343,37 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
   return { status: "error", details: message }
 }
 
+/**
+ * Turn a successful (HTTP 200) response into the test result. The model is
+ * "available" only when its reply acknowledges the prompt; an empty reply is
+ * unverified (could be a token budget spent on reasoning) and a reply that
+ * ignores the prompt is a failure. Neither is `unsupported`, so a later test
+ * can still pass.
+ */
+async function acknowledgmentResult(
+  options: Pick<TestModelOptions, "providerId" | "modelId">,
+  latencyMs: number,
+  format: ReplyFormat,
+  response: Response,
+): Promise<ModelTestResult> {
+  const { providerId, modelId } = options
+  const verdict = judgeAcknowledgment(extractReply(format, await response.json().catch(() => null)))
+  if (verdict.kind === "acknowledged") {
+    return { providerId, modelId, status: "available", latencyMs, testedAt: Date.now(), acknowledged: true }
+  }
+  const status = verdict.kind === "empty" ? "unknown" : "error"
+  const details = describeVerdict(verdict)
+  return {
+    providerId,
+    modelId,
+    status,
+    latencyMs,
+    errorDetails: details,
+    recommendations: buildRecommendations(providerId, status, details),
+    testedAt: Date.now(),
+  }
+}
+
 /** An alternate request for OpenAI-style endpoints that are not /chat/completions. */
 interface OpenAIStyleRequest {
   path: string
@@ -271,7 +387,7 @@ async function testModelViaOpenAICompatible(options: TestModelOptions, request?:
   const body = request?.body ?? {
     model: modelId,
     messages: [{ role: "user", content: TEST_PROMPT }],
-    max_tokens: 10,
+    max_tokens: TEST_MAX_TOKENS,
     temperature: 0,
   }
   
@@ -312,14 +428,8 @@ async function testModelViaOpenAICompatible(options: TestModelOptions, request?:
       return result
     }
 
-    // Success
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    // A 200 only means the endpoint answered: the reply must acknowledge the prompt.
+    return acknowledgmentResult(options, latencyMs, request?.path === "/responses" ? "responses" : "chat-completions", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -357,7 +467,7 @@ async function testModelViaAnthropic(options: TestModelOptions): Promise<ModelTe
       },
       body: JSON.stringify({
         model: modelId,
-        max_tokens: 10,
+        max_tokens: TEST_MAX_TOKENS,
         messages: [{ role: "user", content: TEST_PROMPT }],
       }),
       signal: controller.signal,
@@ -385,13 +495,7 @@ async function testModelViaAnthropic(options: TestModelOptions): Promise<ModelTe
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "messages", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -424,7 +528,7 @@ async function testModelViaGoogle(options: TestModelOptions): Promise<ModelTestR
       },
       body: JSON.stringify({
         contents: [{ parts: [{ text: TEST_PROMPT }] }],
-        generationConfig: { maxOutputTokens: 10, temperature: 0 },
+        generationConfig: { maxOutputTokens: TEST_MAX_TOKENS, temperature: 0 },
       }),
       signal: controller.signal,
     })
@@ -451,13 +555,7 @@ async function testModelViaGoogle(options: TestModelOptions): Promise<ModelTestR
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "google", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -508,7 +606,7 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
         model: modelId,
         prompt: TEST_PROMPT,
         stream: false,
-        options: { num_predict: 10, temperature: 0 },
+        options: { num_predict: TEST_MAX_TOKENS, temperature: 0 },
       }),
       signal: controller.signal,
     })
@@ -522,7 +620,9 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
       // Embedding models can't generate text; check them with /api/embed instead
       if (String(errorMessage).includes("does not support generate")) {
         if (await testOllamaEmbedding(baseUrl, modelId, timeoutMs)) {
-          return { providerId, modelId, status: "available", latencyMs: Date.now() - startTime, testedAt: Date.now() }
+          // An embedding model cannot answer the prompt, so it is not a chat model for the picker.
+          const details = "Not verified: embedding model, it cannot acknowledge a chat prompt"
+          return { providerId, modelId, status: "unknown", latencyMs: Date.now() - startTime, errorDetails: details, testedAt: Date.now() }
         }
       }
       const { status, details, unsupported } = classifyError(new Error(errorMessage))
@@ -541,13 +641,7 @@ async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestR
       return result
     }
 
-    return {
-      providerId,
-      modelId,
-      status: "available",
-      latencyMs,
-      testedAt: Date.now(),
-    }
+    return acknowledgmentResult(options, latencyMs, "ollama", response)
   } catch (error) {
     const latencyMs = Date.now() - startTime
     const { status, details, unsupported } = classifyError(error)
@@ -682,7 +776,7 @@ function testModelViaApiFormat(options: TestModelOptions, apiFormat: string): Pr
       // max_output_tokens has a floor of 16 on the Responses API.
       return testModelViaOpenAICompatible(options, {
         path: "/responses",
-        body: { model: options.modelId, input: TEST_PROMPT, max_output_tokens: 16 },
+        body: { model: options.modelId, input: TEST_PROMPT, max_output_tokens: TEST_MAX_TOKENS },
       })
     default: {
       // e.g. Gemini "interactions"/"generate-content": no probe for it yet. Say
@@ -724,6 +818,29 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
     }
   }
   
+  // This exact key was already rejected by the provider: sending more requests
+  // can only fail, and the models say nothing about their own availability.
+  // Skip until the key changes (the store drops the entry when it sees a new key).
+  if (options.apiKey && PROVIDER_KEY_ENV[providerId]) {
+    const rejection = keyRejections.find(providerId, options.apiKey)
+    if (rejection) {
+      const details =
+        `Authentication error: API key rejected on ${new Date(rejection.rejectedAt).toISOString()} ` +
+        `(${rejection.reason}); not retested until the key is changed`
+      return {
+        providerId,
+        modelId: options.modelId,
+        status: "unknown",
+        latencyMs: 0,
+        errorDetails: details,
+        recommendations: buildRecommendations(providerId, "unknown", details),
+        testedAt: Date.now(),
+        skipped: true,
+        keyRejected: true,
+      }
+    }
+  }
+
   // Set testing status immediately
   const testingResult: ModelTestResult = {
     providerId,
@@ -760,10 +877,27 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
       case "ollama":
         result = await testModelViaOllama(options)
         break
-      default:
-        throw new Error(`Unsupported provider for testing: ${providerId}`)
+      default: {
+        // No tester for this provider (yet): the model is unverified, not broken.
+        // "error" would hide it from the picker for a limitation of this tool.
+        const details = `Not verified: the model tester does not support provider "${providerId}" yet`
+        return {
+          providerId,
+          modelId: options.modelId,
+          status: "unknown",
+          latencyMs: 0,
+          errorDetails: details,
+          recommendations: buildRecommendations(providerId, "unknown", details),
+          testedAt: Date.now(),
+        }
+      }
     }
-    
+
+    if (options.apiKey && PROVIDER_KEY_ENV[providerId] && result.status === "unknown" && isKeyRejection(result.errorDetails)) {
+      keyRejections.record(providerId, options.apiKey, result.errorDetails!.replace(/^authentication error:\s*/i, "").slice(0, 160))
+      result.keyRejected = true
+    }
+
     return result
   } catch (error) {
     return {
@@ -804,30 +938,41 @@ function getBaseUrlForProvider(providerId: string): string {
   }
 }
 
-// Batch test multiple models with concurrency control.
-// Ollama models run one at a time in their own lane: loading several local
-// models at once makes them all time out.
+/**
+ * Batch test, one provider at a time.
+ *
+ * Providers run strictly in sequence (first-seen order) so a rate limit, a
+ * rejected key or a slow local server on one provider cannot disturb another.
+ * Within a provider up to `concurrency` models run together, except Ollama,
+ * which loads one local model at a time (several at once make them all time
+ * out). Once a provider rejects its key, `testModel` skips that provider's
+ * remaining models without sending anything. Results come back in input order.
+ */
 export async function testModelsBatch(
   options: TestModelOptions[],
-  concurrency = 3
+  concurrency = 3,
+  onProviderDone?: (providerId: string, results: ModelTestResult[]) => void,
 ): Promise<ModelTestResult[]> {
-  const results: ModelTestResult[] = []
-  const localQueue = options.filter((o) => o.providerId === "ollama")
-  const remoteQueue = options.filter((o) => o.providerId !== "ollama")
+  const results: ModelTestResult[] = new Array(options.length)
+  const byProvider = new Map<string, number[]>()
+  options.forEach((option, index) => {
+    const indexes = byProvider.get(option.providerId)
+    if (indexes) indexes.push(index)
+    else byProvider.set(option.providerId, [index])
+  })
 
-  async function worker(queue: TestModelOptions[]): Promise<void> {
-    while (queue.length > 0) {
-      const option = queue.shift()
-      if (!option) break
-      results.push(await testModel(option))
-    }
+  for (const [providerId, indexes] of byProvider) {
+    const queue = [...indexes]
+    const lanes = providerId === "ollama" ? 1 : Math.min(Math.max(1, concurrency), queue.length)
+    await Promise.all(
+      Array.from({ length: lanes }, async () => {
+        for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
+          results[index] = await testModel(options[index])
+        }
+      }),
+    )
+    onProviderDone?.(providerId, indexes.map((index) => results[index]))
   }
-
-  const workers = [
-    ...Array.from({ length: Math.min(Math.max(1, concurrency), remoteQueue.length) }, () => worker(remoteQueue)),
-    ...(localQueue.length > 0 ? [worker(localQueue)] : []),
-  ]
-  await Promise.all(workers)
 
   return results
 }

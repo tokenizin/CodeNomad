@@ -464,3 +464,86 @@ describe('T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q
     assert.equal(config.provider.anthropic.apiKey, 'preset-anthropic-key', 'existing apiKey must not be clobbered')
   })
 })
+
+describe('user removal — removeSyncedModels / POST /api/model-sync/remove', () => {
+  it('drops the model from the cache, persists it, and deletes it from opencode.json', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    assert.ok(service.getCachedModelMap().has(`${PROVIDER}/${MODEL}`), 'fixture model must be synced first')
+
+    const result = service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    assert.equal(result.removed, 1)
+    assert.equal(result.configRemoved, 1)
+
+    assert.ok(!service.getCachedModelMap().has(`${PROVIDER}/${MODEL}`), 'model must leave the sync cache')
+    const removedList = JSON.parse(readFileSync(REMOVED_FILE, 'utf-8'))
+    assert.equal(removedList[`${PROVIDER}/${MODEL}`].reason, 'Removed by user')
+    assert.equal(readConfig().provider.anthropic.models[MODEL], undefined, 'model must leave opencode.json')
+    assert.ok(service.getRemovedModelKeys().includes(`${PROVIDER}/${MODEL}`))
+  })
+
+  it('stays removed across a re-sync (cache cleared, TTL irrelevant)', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+
+    const resynced = await service.syncProviderModels(PROVIDER, [])
+    assert.ok(!resynced.models.some((m) => m.id === MODEL), 'removed model must not return on re-sync')
+    assert.ok(resynced.models.length > 0, 'other models must still sync')
+  })
+
+  it('removes many models at once and leaves the rest alone', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    const before = service.getCachedModelMap().size
+    const OTHER = Array.from(service.getCachedModelMap().keys())
+      .map((key) => key.slice(PROVIDER.length + 1))
+      .find((id) => id !== MODEL)!
+    assert.ok(OTHER, 'fixture provider must have a second model')
+    const result = service.removeSyncedModels([
+      { providerId: PROVIDER, modelId: MODEL },
+      { providerId: PROVIDER, modelId: OTHER },
+      { providerId: PROVIDER, modelId: MODEL }, // duplicate input is counted once
+    ])
+    assert.equal(result.removed, 2)
+    assert.equal(service.getCachedModelMap().size, before - 2)
+  })
+
+  it('counts already-removed models separately and is idempotent', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    const again = service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    assert.equal(again.removed, 0)
+    assert.equal(again.alreadyRemoved, 1)
+  })
+
+  it('clearing the sync cache restores removed models', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    service.clearSyncCache()
+    assert.deepEqual(service.getRemovedModelKeys(), [])
+    const resynced = await service.syncProviderModels(PROVIDER, [])
+    assert.ok(resynced.models.some((m) => m.id === MODEL))
+  })
+
+  it('the route validates input and reports counts', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    const post = (body: unknown) =>
+      routes.handleRemoveModels(new Request('http://x/api/model-sync/remove', { method: 'POST', body: JSON.stringify(body) }))
+
+    assert.equal((await post({})).status, 400)
+    assert.equal((await post({ models: [] })).status, 400)
+    assert.equal((await post({ models: [{ providerId: PROVIDER }] })).status, 400)
+
+    const ok = await post({ models: [{ providerId: PROVIDER, modelId: MODEL }] })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { removed: 1, alreadyRemoved: 0, configRemoved: 1 })
+
+    const cached = await (await routes.handleGetCachedSync()).json() as { removed: string[]; modelMap: Record<string, unknown> }
+    assert.ok(cached.removed.includes(`${PROVIDER}/${MODEL}`), '/cached must expose the removed keys for the picker')
+    assert.equal(cached.modelMap[`${PROVIDER}/${MODEL}`], undefined)
+  })
+})

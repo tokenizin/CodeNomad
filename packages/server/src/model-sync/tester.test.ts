@@ -133,3 +133,55 @@ describe("buildRecommendations", () => {
     assert.ok(recs.length > 0)
   })
 })
+
+describe("classifyError: period limits and desktop-only models", () => {
+  const limits = [
+    "You have reached your daily limit for this model",
+    "Monthly usage limit exceeded. Resets on the 1st.",
+    "Free tier daily quota exhausted",
+    "Rate limit: 50 requests per day exceeded for this model",
+    "You've hit your monthly allowance",
+  ]
+  for (const message of limits) {
+    it(`period limit: ${message}`, () => {
+      const result = tester.classifyError(new Error(message))
+      assert.equal(result.status, "insufficient_funds")
+      assert.match(result.details, /^Usage limit reached \((daily|weekly|monthly)\): /)
+      assert.equal(result.unsupported, undefined, "a reached limit is temporary: never auto-removed")
+    })
+  }
+
+  it("names the period in the details prefix", () => {
+    assert.match(tester.classifyError(new Error("daily limit reached")).details, /^Usage limit reached \(daily\)/)
+    assert.match(tester.classifyError(new Error("monthly quota exceeded")).details, /^Usage limit reached \(monthly\)/)
+  })
+
+  const desktop = [
+    "This credential is only authorized for use with Claude Code and cannot be used for other API requests.",
+    "This model is only available in the desktop app",
+    "Requires the official desktop client",
+    "Model not available via the API",
+  ]
+  for (const message of desktop) {
+    it(`desktop only: ${message}`, () => {
+      const result = tester.classifyError(new Error(message))
+      assert.equal(result.status, "error")
+      assert.match(result.details, /^Desktop app only: /)
+      assert.equal(result.unsupported, undefined, "kept visible so the user can choose to remove it")
+    })
+  }
+
+  it("leaves a bare quota / rate limit / 404 on their existing classes", () => {
+    assert.equal(tester.classifyError(new Error("quota exceeded")).status, "insufficient_funds")
+    assert.doesNotMatch(tester.classifyError(new Error("quota exceeded")).details, /^Usage limit/)
+    assert.match(tester.classifyError(new Error("HTTP 429: Too Many Requests")).details, /^Rate limited/)
+    assert.match(tester.classifyError(new Error("model_not_found")).details, /^Model not found/)
+  })
+
+  it("buildRecommendations explains both new classes", () => {
+    const limit = tester.classifyError(new Error("daily limit reached"))
+    assert.match(tester.buildRecommendations("openai", limit.status, limit.details).join(" "), /used up/)
+    const desktop = tester.classifyError(new Error("only available in the desktop app"))
+    assert.match(tester.buildRecommendations("openai", desktop.status, desktop.details).join(" "), /desktop app/)
+  })
+})

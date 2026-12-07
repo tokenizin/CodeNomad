@@ -2,7 +2,22 @@ import { connect } from "net"
 import type { EventBus } from "../events/bus"
 import type { Logger } from "../logger"
 import type { SettingsService } from "../settings/service"
-import type { SideCar, SideCarKind, SideCarPrefixMode, SideCarStatus } from "../api-types"
+import type {
+  SideCar,
+  SideCarAction,
+  SideCarActionResult,
+  SideCarKind,
+  SideCarPrefixMode,
+  SideCarStatus,
+} from "../api-types"
+import {
+  restartListener,
+  SideCarControlError,
+  sidecarLogPath,
+  startListener,
+  stopListener,
+  type StartCommandSpec,
+} from "./process-control"
 
 interface SideCarManagerOptions {
   settings: SettingsService
@@ -17,6 +32,8 @@ interface SideCarConfigRecord {
   port: number
   insecure: boolean
   prefixMode: SideCarPrefixMode
+  startCommand?: string
+  startCwd?: string
   createdAt: string
   updatedAt: string
 }
@@ -61,6 +78,8 @@ export class SideCarManager {
     port: number
     insecure: boolean
     prefixMode: SideCarPrefixMode
+    startCommand?: string
+    startCwd?: string
   }): Promise<SideCar> {
     const normalizedName = input.name.trim()
     const id = this.buildSideCarId(normalizedName)
@@ -76,6 +95,8 @@ export class SideCarManager {
       port: input.port,
       insecure: input.insecure,
       prefixMode: input.prefixMode,
+      ...(input.startCommand?.trim() ? { startCommand: input.startCommand.trim() } : {}),
+      ...(input.startCwd?.trim() ? { startCwd: input.startCwd.trim() } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -94,6 +115,8 @@ export class SideCarManager {
       port: number
       insecure: boolean
       prefixMode: SideCarPrefixMode
+      startCommand: string
+      startCwd: string
     }>,
   ): Promise<SideCar> {
     const record = this.requireConfig(id)
@@ -102,9 +125,18 @@ export class SideCarManager {
     record.port = typeof input.port === "number" ? input.port : record.port
     record.insecure = typeof input.insecure === "boolean" ? input.insecure : record.insecure
     record.prefixMode = typeof input.prefixMode === "string" ? input.prefixMode : record.prefixMode
+    if (typeof input.startCommand === "string") {
+      record.startCommand = input.startCommand.trim() || undefined
+    }
+    if (typeof input.startCwd === "string") {
+      record.startCwd = input.startCwd.trim() || undefined
+    }
     record.updatedAt = new Date().toISOString()
 
     this.persistConfigs()
+    // The probe only publishes on a status change, but a start-command edit
+    // must reach other open UIs too.
+    this.publish(id)
     await this.refreshPortSideCar(id)
     return this.toSideCar(record)
   }
@@ -118,6 +150,67 @@ export class SideCarManager {
     this.persistConfigs()
     this.options.eventBus.publish({ type: "sidecar.removed", sidecarId: id })
     return true
+  }
+
+  /**
+   * Start, stop or restart several SideCars at once. SideCars that share a port are
+   * the same process, so each port is acted on once and the outcome is shared.
+   * One failure never aborts the rest of the batch.
+   */
+  async control(action: SideCarAction, ids: string[]): Promise<SideCarActionResult[]> {
+    const uniqueIds = Array.from(new Set(ids))
+    const byPort = new Map<number, string[]>()
+    const results = new Map<string, SideCarActionResult>()
+
+    for (const id of uniqueIds) {
+      const record = this.configs.get(id)
+      if (!record) {
+        results.set(id, { id, ok: false, status: "stopped", code: "not_found", error: "SideCar not found" })
+        continue
+      }
+      byPort.set(record.port, [...(byPort.get(record.port) ?? []), id])
+    }
+
+    await Promise.all(
+      Array.from(byPort.entries()).map(async ([port, groupIds]) => {
+        let failure: SideCarControlError | null = null
+        try {
+          if (action === "stop") {
+            await stopListener(port)
+          } else {
+            // Same port means same process, so any entry's command will do.
+            const source = groupIds.map((id) => this.configs.get(id)!).find((record) => record.startCommand)
+            const startCommand: StartCommandSpec | undefined = source?.startCommand
+              ? { command: source.startCommand, logPath: sidecarLogPath(source.id), cwd: source.startCwd }
+              : undefined
+            if (action === "start") {
+              await startListener(port, startCommand)
+            } else {
+              await restartListener(port, { startCommand })
+            }
+          }
+        } catch (error) {
+          failure =
+            error instanceof SideCarControlError
+              ? error
+              : new SideCarControlError("failed", error instanceof Error ? error.message : String(error))
+          this.options.logger.warn({ sidecarIds: groupIds, port, action, err: error }, "SideCar control action failed")
+        }
+
+        for (const id of groupIds) {
+          await this.refreshPortSideCar(id)
+          const status = this.runtime.get(id)?.status ?? "stopped"
+          results.set(
+            id,
+            failure
+              ? { id, ok: false, status, code: failure.code, error: failure.message }
+              : { id, ok: true, status },
+          )
+        }
+      }),
+    )
+
+    return uniqueIds.map((id) => results.get(id)!)
   }
 
   async shutdown() {
@@ -185,6 +278,8 @@ export class SideCarManager {
       port: record.port,
       insecure: record.insecure,
       prefixMode: record.prefixMode,
+      ...(record.startCommand ? { startCommand: record.startCommand } : {}),
+      ...(record.startCwd ? { startCwd: record.startCwd } : {}),
       status: runtime?.status ?? "stopped",
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -221,7 +316,20 @@ export class SideCarManager {
       const prefixMode = record.prefixMode === "preserve" ? "preserve" : "strip"
       const createdAt = typeof record.createdAt === "string" && record.createdAt ? record.createdAt : new Date().toISOString()
       const updatedAt = typeof record.updatedAt === "string" && record.updatedAt ? record.updatedAt : createdAt
-      records.push({ id, kind, name, port, insecure, prefixMode, createdAt, updatedAt })
+      const startCommand = typeof record.startCommand === "string" && record.startCommand.trim() ? record.startCommand.trim() : undefined
+      const startCwd = typeof record.startCwd === "string" && record.startCwd.trim() ? record.startCwd.trim() : undefined
+      records.push({
+        id,
+        kind,
+        name,
+        port,
+        insecure,
+        prefixMode,
+        ...(startCommand ? { startCommand } : {}),
+        ...(startCwd ? { startCwd } : {}),
+        createdAt,
+        updatedAt,
+      })
     }
     return records
   }

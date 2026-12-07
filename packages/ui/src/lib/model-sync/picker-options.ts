@@ -30,6 +30,7 @@ export interface PickerModelLike {
   status?: ModelStatus
   errorDetails?: string
   availability?: ModelAvailability
+  verifiedAt?: number
   limit?: { context?: number }
   providerName?: string
 }
@@ -55,6 +56,16 @@ export function pickerAvailability(model: PickerModelLike, checkedAt = 0): Model
 /** The single picker gate: true means the model is absent from options. */
 export function isUnavailableForPicker(model: PickerModelLike, checkedAt = 0): boolean {
   return blocking(pickerAvailability(model, checkedAt))
+}
+
+/**
+ * The picker offers a model only after a model test got a reply that
+ * acknowledged the test prompt (`verifiedAt`, set by the server). Untested,
+ * unverifiable and failed models are left out: a model that merely exists in a
+ * provider list proves nothing about whether it answers.
+ */
+export function isVerifiedForPicker(model: Pick<PickerModelLike, 'status' | 'verifiedAt'>): boolean {
+  return model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0
 }
 
 /**
@@ -292,7 +303,8 @@ export function resolveAutoSwitch(
     }
   }
 
-  const replacement = selectable[0]
+  // Prefer a model that has passed a prompt test; fall back to any selectable one.
+  const replacement = selectable.find((model) => isVerifiedForPicker(model)) ?? selectable[0]
   const wait =
     waitBucket(availability.availableAt, now) === 'unknown'
       ? ''
