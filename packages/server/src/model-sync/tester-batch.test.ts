@@ -1,0 +1,245 @@
+import assert from "node:assert/strict"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { after, before, beforeEach, describe, it } from "node:test"
+
+// State files live under HOME; keep them away from the real ones. Set before
+// the dynamic imports below.
+const home = mkdtempSync(join(tmpdir(), "model-sync-tester-batch-"))
+process.env.HOME = home
+process.env.XDG_DATA_HOME = join(home, "data")
+process.env.CODENOMAD_MODELS_CATALOG = join(home, "no-such-catalog.json")
+delete process.env.OPENCODE_API_KEY
+delete process.env.OPENCODE_GO_API_KEY
+delete process.env.OPENAI_API_KEY
+process.chdir(home)
+
+let tester: typeof import("./tester")
+let service: typeof import("./service")
+let mapping: typeof import("./available-models")
+let rejections: typeof import("./key-rejections")
+
+const realFetch = globalThis.fetch
+let requests: Array<{ url: string; model: string; auth: string | null }> = []
+/** model id → what the stubbed provider answers; default is a 200. */
+let answers = new Map<string, { status: number; message: string }>()
+
+before(async () => {
+  tester = await import("./tester")
+  service = await import("./service")
+  mapping = await import("./available-models")
+  rejections = await import("./key-rejections")
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {}
+    const auth = new Headers(init?.headers).get("authorization")
+    requests.push({ url: String(input), model: body.model, auth })
+    const answer = answers.get(body.model)
+    if (answer) return Response.json({ error: { message: answer.message } }, { status: answer.status })
+    return Response.json({ ok: true })
+  }) as typeof fetch
+})
+
+after(() => {
+  globalThis.fetch = realFetch
+})
+
+beforeEach(() => {
+  requests = []
+  answers = new Map()
+  for (const { providerId } of rejections.keyRejections.list()) rejections.keyRejections.clear(providerId)
+})
+
+describe("classifyError: model unavailable and key variants", () => {
+  const classify = (message: string) => tester.classifyError(new Error(message))
+
+  it("treats 'Model is unavailable' and not-supported variants as unsupported", () => {
+    for (const message of [
+      "Upstream request failed: Model is unavailable.",
+      "The model `foo` is not supported",
+      "Model foo is not available on this endpoint",
+      "This model is no longer available",
+      "Unsupported model: foo",
+    ]) {
+      const result = classify(message)
+      assert.equal(result.status, "error", message)
+      assert.equal(result.unsupported, true, message)
+    }
+  })
+
+  it("does not blame the model for outages or request-shape errors", () => {
+    assert.equal(classify("HTTP 503: Service Unavailable").unsupported, undefined)
+    assert.equal(classify("HTTP 503: Service Unavailable").status, "unknown")
+    assert.equal(classify("Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens'.").unsupported, undefined)
+  })
+
+  it("recognises a rejected key and an exhausted free allowance", () => {
+    assert.equal(classify("Invalid credential").status, "unknown")
+    assert.match(classify("Invalid credential").details, /^Authentication error/)
+    assert.equal(classify("Free usage limit reached. Free models work in OpenCode").status, "insufficient_funds")
+  })
+
+  it("isKeyRejection separates a wrong key from a missing key or a model-level 403", () => {
+    assert.equal(tester.isKeyRejection("Authentication error: Invalid credential"), true)
+    assert.equal(tester.isKeyRejection("Authentication error: Incorrect API key provided: sk-x"), true)
+    assert.equal(tester.isKeyRejection("Authentication error: Missing API key."), false)
+    assert.equal(tester.isKeyRejection("Authentication error: 403 forbidden for this model"), false)
+    assert.equal(tester.isKeyRejection("Timeout: aborted"), false)
+  })
+})
+
+describe("API key rejection", () => {
+  const options = (modelId: string, apiKey = "sk-bad") => ({ providerId: "opencode-go", modelId, apiKey, timeoutMs: 2000 })
+
+  it("is remembered and later tests send nothing until the key changes", async () => {
+    answers.set("m1", { status: 401, message: "Invalid credential" })
+
+    const first = await tester.testModel(options("m1"))
+    assert.equal(first.status, "unknown")
+    assert.equal(first.keyRejected, true)
+    assert.equal(first.skipped, undefined)
+    assert.equal(requests.length, 1)
+
+    // Same key, other model: not sent, not retested.
+    const second = await tester.testModel(options("m2"))
+    assert.equal(requests.length, 1, "no request while the same key is rejected")
+    assert.equal(second.skipped, true)
+    assert.equal(second.keyRejected, true)
+    assert.equal(second.status, "unknown")
+    assert.match(second.errorDetails ?? "", /^Authentication error: API key rejected/)
+    assert.match(second.errorDetails ?? "", /until the key is changed/)
+
+    // A different key: the rejection no longer applies and testing resumes.
+    const third = await tester.testModel(options("m2", "sk-new"))
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].auth, "Bearer sk-new")
+    assert.equal(third.status, "available")
+    assert.equal(rejections.keyRejections.list().length, 0, "stale rejection is dropped")
+  })
+
+  it("stores only a fingerprint of the key", () => {
+    rejections.keyRejections.record("opencode-go", "sk-secret-value", "Invalid credential")
+    const [entry] = rejections.keyRejections.list()
+    assert.equal(entry.fingerprint, rejections.fingerprintKey("sk-secret-value"))
+    assert.ok(!JSON.stringify(entry).includes("sk-secret-value"))
+    assert.equal(rejections.keyRejections.find("opencode-go", "sk-other"), null)
+  })
+
+  it("is not triggered by a missing key (nothing is sent either)", async () => {
+    const result = await tester.testModel({ providerId: "opencode-go", modelId: "m1", timeoutMs: 2000 })
+    assert.equal(requests.length, 0)
+    assert.match(result.errorDetails ?? "", /^No API key/)
+    assert.equal(result.keyRejected, undefined)
+  })
+})
+
+describe("unsupported providers", () => {
+  it("are left unverified instead of being marked as an error", async () => {
+    const result = await tester.testModel({ providerId: "groq", modelId: "llama", apiKey: "k" })
+    assert.equal(result.status, "unknown")
+    assert.match(result.errorDetails ?? "", /^Not verified/)
+    assert.ok(!result.unsupported)
+  })
+})
+
+describe("testModelsBatch: one provider at a time", () => {
+  it("never interleaves providers and returns results in input order", async () => {
+    const finished: string[] = []
+    const input = [
+      { providerId: "openai", modelId: "a1", apiKey: "k1" },
+      { providerId: "opencode-go", modelId: "b1", apiKey: "k2" },
+      { providerId: "openai", modelId: "a2", apiKey: "k1" },
+      { providerId: "opencode-go", modelId: "b2", apiKey: "k2" },
+      { providerId: "openai", modelId: "a3", apiKey: "k1" },
+    ]
+    const results = await tester.testModelsBatch(input, 2, (providerId) => finished.push(providerId))
+
+    assert.deepEqual(finished, ["openai", "opencode-go"], "providers complete in first-seen order")
+    assert.deepEqual(requests.map((r) => r.model).slice(0, 3).sort(), ["a1", "a2", "a3"], "all of openai before any opencode-go")
+    assert.deepEqual(requests.map((r) => r.model).slice(3).sort(), ["b1", "b2"])
+    assert.deepEqual(results.map((r) => r.modelId), ["a1", "b1", "a2", "b2", "a3"])
+    assert.ok(results.every((r) => r.status === "available"))
+  })
+
+  it("stops sending to a provider after its key is rejected, then moves on", async () => {
+    answers.set("a1", { status: 401, message: "Incorrect API key provided" })
+    const input = [
+      { providerId: "openai", modelId: "a1", apiKey: "bad" },
+      { providerId: "openai", modelId: "a2", apiKey: "bad" },
+      { providerId: "openai", modelId: "a3", apiKey: "bad" },
+      { providerId: "opencode-go", modelId: "b1", apiKey: "good" },
+    ]
+    const results = await tester.testModelsBatch(input, 1)
+
+    assert.deepEqual(requests.map((r) => r.model), ["a1", "b1"], "a2 and a3 were not sent")
+    assert.deepEqual(results.map((r) => !!r.skipped), [false, true, true, false])
+    assert.equal(results[3].status, "available")
+  })
+})
+
+describe("available-only mapping", () => {
+  it("lists only available models and drops 'Model is unavailable' ones from the cache for good", async () => {
+    service.clearSyncCache()
+    const live = {
+      data: ["ok-1", "ok-2", "gone-1", "weird-1"].map((id) => ({
+        id,
+        name: id,
+        type: "chat",
+        recommended_api: "chat-completions",
+        limit: { context: 128_000, output: 8_000 },
+      })),
+    }
+    const syncFetch = globalThis.fetch
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/models") ? Response.json(live) : syncFetch(input as RequestInfo, init)) as typeof fetch
+    try {
+      await service.syncProviderModels("opencode-go", [])
+    } finally {
+      globalThis.fetch = syncFetch
+    }
+
+    answers.set("gone-1", { status: 502, message: "Upstream request failed: Model is unavailable." })
+    answers.set("weird-1", { status: 500, message: "Internal server error" })
+    const input = ["ok-1", "ok-2", "gone-1", "weird-1"].map((modelId) => ({
+      providerId: "opencode-go",
+      modelId,
+      apiKey: "k",
+      timeoutMs: 2000,
+    }))
+    const results = await tester.testModelsBatch(input)
+    service.applyModelTestResults(results)
+
+    const goneResult = results.find((r) => r.modelId === "gone-1")!
+    assert.equal(goneResult.unsupported, true)
+    assert.equal(goneResult.removed, true)
+
+    const built = mapping.buildAvailableModelsMapping({
+      results: service.getCachedSyncResults(),
+      removed: service.getRemovedModels(),
+      keyRejections: rejections.keyRejections.list(),
+    })
+    assert.deepEqual(built.map, { "opencode-go": ["ok-1", "ok-2"] })
+    const go = built.providers.find((p) => p.providerId === "opencode-go")!
+    assert.equal(go.counts.removed, 1)
+    assert.equal(go.counts.notVerified, 1, "the 500 stays unverified, not available")
+    assert.equal(go.keyRejection, undefined)
+
+    // Re-running skips nothing it shouldn't: the removed model is no longer in the cache to test.
+    assert.ok(!service.getCachedModelMap().has("opencode-go/gone-1"))
+  })
+
+  it("reports a rejected key and keeps that provider out of the map", () => {
+    const built = mapping.buildAvailableModelsMapping({
+      results: [
+        { providerId: "openai", providerName: "OpenAI", models: [{ id: "gpt-x", name: "gpt-x", status: "unknown" }] },
+      ],
+      removed: [],
+      keyRejections: [{ providerId: "openai", reason: "Incorrect API key", rejectedAt: 1 }],
+      now: 5,
+    })
+    assert.deepEqual(built.map, {})
+    assert.equal(built.providers[0].keyRejection?.reason, "Incorrect API key")
+    assert.equal(built.providers[0].counts.notVerified, 1)
+    assert.equal(built.generatedAt, 5)
+  })
+})

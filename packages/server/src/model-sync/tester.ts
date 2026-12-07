@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
 import { findOpencodeJson, getCachedModelMap } from "./service"
+import { keyRejections } from "./key-rejections"
 
 export interface ModelTestResult {
   providerId: string
@@ -25,6 +26,14 @@ export interface ModelTestResult {
   unsupported?: boolean
   /** User-facing remediation steps for non-available results (recommendations). */
   recommendations?: string[]
+  /**
+   * No request was sent: this provider's API key was already rejected, so the
+   * model is not retested (and stays out of the available list) until the key
+   * is changed.
+   */
+  skipped?: boolean
+  /** The provider rejected the API key (this test, or an earlier one that was remembered). */
+  keyRejected?: boolean
 }
 
 export interface TestModelOptions {
@@ -137,6 +146,17 @@ export function isGoneResponse(httpStatus: number, message: string): boolean {
   return /not found|does not exist|deprecated|no longer|retired|decommission/.test(lower)
 }
 
+const MODEL_UNAVAILABLE =
+  /model[^.\n]{0,60}\bnot supported|not supported (for|by|on) (this |the )?model|unsupported model|does not support this model|model[^.\n]{0,30}\b(unavailable|not available)|no longer available/i
+
+/** True when an auth failure says the key itself is wrong (not a model-level 403 or a missing key). */
+export function isKeyRejection(details: string | undefined): boolean {
+  if (!details || !/^authentication error/i.test(details)) return false
+  const message = details.replace(/^authentication error:\s*/i, "")
+  if (/\bmissing\b|\bno api key\b/i.test(message)) return false
+  return /invalid[ _-]?credential|invalid[ _-]?(x-)?api[ _-]?key|incorrect api key|unauthorized|\b401\b|invalid[ _-]?token|expired/i.test(message)
+}
+
 /**
  * Only definite answers about the model make it unselectable: "error" (not
  * found, retired, batch-only, blocked, BYOK) and "insufficient_funds". A
@@ -158,7 +178,9 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("balance") ||
     lower.includes("payment") ||
     lower.includes("402") ||
-    lower.includes("insufficient_funds")
+    lower.includes("insufficient_funds") ||
+    // OpenCode Zen: a free model whose daily allowance is used up (429 FreeUsageLimitError)
+    lower.includes("free usage limit")
   ) {
     return { status: "insufficient_funds", details: message }
   }
@@ -189,6 +211,13 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     return { status: "error", details: `Needs your own provider key (BYOK): ${message}`, unsupported: true }
   }
 
+  // The provider answers for the model but says it cannot serve it:
+  // "Upstream request failed: Model is unavailable.", "model X is not supported",
+  // "no longer available". A bare "503 Service Unavailable" is not about the model.
+  if (MODEL_UNAVAILABLE.test(message)) {
+    return { status: "error", details: `Model unavailable or not supported: ${message}`, unsupported: true }
+  }
+
   // Model retired by the provider
   if (lower.includes("410") || lower.includes("gone")) {
     return { status: "error", details: `Model retired: ${message}`, unsupported: true }
@@ -213,8 +242,8 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("invalid key") ||
     lower.includes("authentication") ||
     lower.includes("api key") ||
-    // OpenRouter's 401 body when no key is sent
-    lower.includes("credentials") ||
+    // OpenRouter's 401 body when no key is sent; OpenCode's 401 body for a wrong key
+    lower.includes("credential") ||
     // Anthropic's 401 body when no key is sent
     lower.includes("header is required")
   ) {
@@ -724,6 +753,29 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
     }
   }
   
+  // This exact key was already rejected by the provider: sending more requests
+  // can only fail, and the models say nothing about their own availability.
+  // Skip until the key changes (the store drops the entry when it sees a new key).
+  if (options.apiKey && PROVIDER_KEY_ENV[providerId]) {
+    const rejection = keyRejections.find(providerId, options.apiKey)
+    if (rejection) {
+      const details =
+        `Authentication error: API key rejected on ${new Date(rejection.rejectedAt).toISOString()} ` +
+        `(${rejection.reason}); not retested until the key is changed`
+      return {
+        providerId,
+        modelId: options.modelId,
+        status: "unknown",
+        latencyMs: 0,
+        errorDetails: details,
+        recommendations: buildRecommendations(providerId, "unknown", details),
+        testedAt: Date.now(),
+        skipped: true,
+        keyRejected: true,
+      }
+    }
+  }
+
   // Set testing status immediately
   const testingResult: ModelTestResult = {
     providerId,
@@ -760,10 +812,27 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
       case "ollama":
         result = await testModelViaOllama(options)
         break
-      default:
-        throw new Error(`Unsupported provider for testing: ${providerId}`)
+      default: {
+        // No tester for this provider (yet): the model is unverified, not broken.
+        // "error" would hide it from the picker for a limitation of this tool.
+        const details = `Not verified: the model tester does not support provider "${providerId}" yet`
+        return {
+          providerId,
+          modelId: options.modelId,
+          status: "unknown",
+          latencyMs: 0,
+          errorDetails: details,
+          recommendations: buildRecommendations(providerId, "unknown", details),
+          testedAt: Date.now(),
+        }
+      }
     }
-    
+
+    if (options.apiKey && PROVIDER_KEY_ENV[providerId] && result.status === "unknown" && isKeyRejection(result.errorDetails)) {
+      keyRejections.record(providerId, options.apiKey, result.errorDetails!.replace(/^authentication error:\s*/i, "").slice(0, 160))
+      result.keyRejected = true
+    }
+
     return result
   } catch (error) {
     return {
@@ -804,30 +873,41 @@ function getBaseUrlForProvider(providerId: string): string {
   }
 }
 
-// Batch test multiple models with concurrency control.
-// Ollama models run one at a time in their own lane: loading several local
-// models at once makes them all time out.
+/**
+ * Batch test, one provider at a time.
+ *
+ * Providers run strictly in sequence (first-seen order) so a rate limit, a
+ * rejected key or a slow local server on one provider cannot disturb another.
+ * Within a provider up to `concurrency` models run together, except Ollama,
+ * which loads one local model at a time (several at once make them all time
+ * out). Once a provider rejects its key, `testModel` skips that provider's
+ * remaining models without sending anything. Results come back in input order.
+ */
 export async function testModelsBatch(
   options: TestModelOptions[],
-  concurrency = 3
+  concurrency = 3,
+  onProviderDone?: (providerId: string, results: ModelTestResult[]) => void,
 ): Promise<ModelTestResult[]> {
-  const results: ModelTestResult[] = []
-  const localQueue = options.filter((o) => o.providerId === "ollama")
-  const remoteQueue = options.filter((o) => o.providerId !== "ollama")
+  const results: ModelTestResult[] = new Array(options.length)
+  const byProvider = new Map<string, number[]>()
+  options.forEach((option, index) => {
+    const indexes = byProvider.get(option.providerId)
+    if (indexes) indexes.push(index)
+    else byProvider.set(option.providerId, [index])
+  })
 
-  async function worker(queue: TestModelOptions[]): Promise<void> {
-    while (queue.length > 0) {
-      const option = queue.shift()
-      if (!option) break
-      results.push(await testModel(option))
-    }
+  for (const [providerId, indexes] of byProvider) {
+    const queue = [...indexes]
+    const lanes = providerId === "ollama" ? 1 : Math.min(Math.max(1, concurrency), queue.length)
+    await Promise.all(
+      Array.from({ length: lanes }, async () => {
+        for (let index = queue.shift(); index !== undefined; index = queue.shift()) {
+          results[index] = await testModel(options[index])
+        }
+      }),
+    )
+    onProviderDone?.(providerId, indexes.map((index) => results[index]))
   }
-
-  const workers = [
-    ...Array.from({ length: Math.min(Math.max(1, concurrency), remoteQueue.length) }, () => worker(remoteQueue)),
-    ...(localQueue.length > 0 ? [worker(localQueue)] : []),
-  ]
-  await Promise.all(workers)
 
   return results
 }
