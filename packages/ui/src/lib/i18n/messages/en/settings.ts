@@ -474,6 +474,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Stopped, but nothing restarted it. Set a start command or use a supervisor such as launchd KeepAlive.",
   "sidecars.actions.error.failed": "Action failed",
   "sidecars.actions.start": "Start",
+  "sidecars.actions.startOne": "Start {name}",
   "sidecars.actions.result.started": "SideCars started: {count}",
   "sidecars.actions.error.no_start_command": "No start command is set. Add one with the edit button.",
   "sidecars.form.startCommand": "Start command",

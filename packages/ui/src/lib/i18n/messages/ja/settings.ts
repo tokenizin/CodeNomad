@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "停止しましたが、再起動されませんでした。起動コマンドを設定するか、launchd KeepAlive などのスーパーバイザーを使用してください。",
   "sidecars.actions.error.failed": "操作に失敗しました",
   "sidecars.actions.start": "起動",
+  "sidecars.actions.startOne": "{name} を起動",
   "sidecars.actions.result.started": "起動した SideCar：{count}",
   "sidecars.actions.error.no_start_command": "起動コマンドが設定されていません。編集ボタンから追加してください。",
   "sidecars.form.startCommand": "起動コマンド",

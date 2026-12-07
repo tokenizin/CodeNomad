@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "נעצר, אך שום דבר לא הפעיל אותו מחדש. הגדירו פקודת הפעלה או השתמשו במפקח כמו launchd KeepAlive.",
   "sidecars.actions.error.failed": "הפעולה נכשלה",
   "sidecars.actions.start": "הפעלה",
+  "sidecars.actions.startOne": "הפעלת {name}",
   "sidecars.actions.result.started": "SideCars שהופעלו: {count}",
   "sidecars.actions.error.no_start_command": "לא הוגדרה פקודת הפעלה. הוסיפו אחת בעזרת כפתור העריכה.",
   "sidecars.form.startCommand": "פקודת הפעלה",

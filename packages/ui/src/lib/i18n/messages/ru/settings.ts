@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Остановлен, но никто его не перезапустил. Задайте команду запуска или используйте супервизор, например launchd KeepAlive.",
   "sidecars.actions.error.failed": "Действие не выполнено",
   "sidecars.actions.start": "Запустить",
+  "sidecars.actions.startOne": "Запустить {name}",
   "sidecars.actions.result.started": "Запущено SideCar: {count}",
   "sidecars.actions.error.no_start_command": "Команда запуска не задана. Добавьте её кнопкой редактирования.",
   "sidecars.form.startCommand": "Команда запуска",

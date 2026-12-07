@@ -435,6 +435,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "रोकियो, तर कसैले पुनः सुरु गरेन। सुरु गर्ने कमाण्ड सेट गर्नुहोस् वा launchd KeepAlive जस्तो सुपरभाइजर प्रयोग गर्नुहोस्।",
   "sidecars.actions.error.failed": "कार्य असफल भयो",
   "sidecars.actions.start": "सुरु गर्नुहोस्",
+  "sidecars.actions.startOne": "{name} सुरु गर्नुहोस्",
   "sidecars.actions.result.started": "सुरु गरिएका SideCar: {count}",
   "sidecars.actions.error.no_start_command": "सुरु गर्ने कमाण्ड सेट गरिएको छैन। सम्पादन बटनबाट थप्नुहोस्।",
   "sidecars.form.startCommand": "सुरु गर्ने कमाण्ड",

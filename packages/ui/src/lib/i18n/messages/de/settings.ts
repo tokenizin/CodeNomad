@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Gestoppt, aber nichts hat ihn neu gestartet. Legen Sie einen Startbefehl fest oder nutzen Sie einen Supervisor wie launchd KeepAlive.",
   "sidecars.actions.error.failed": "Aktion fehlgeschlagen",
   "sidecars.actions.start": "Starten",
+  "sidecars.actions.startOne": "{name} starten",
   "sidecars.actions.result.started": "SideCars gestartet: {count}",
   "sidecars.actions.error.no_start_command": "Kein Startbefehl festgelegt. Fügen Sie über die Bearbeiten-Schaltfläche einen hinzu.",
   "sidecars.form.startCommand": "Startbefehl",

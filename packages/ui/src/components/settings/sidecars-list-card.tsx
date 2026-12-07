@@ -60,8 +60,9 @@ export const SideCarsListCard: Component = () => {
     return t("sidecars.actions.error.line", { name, reason })
   }
 
-  async function runAction(action: SideCarAction) {
-    const targets = { start: breakdown().startable, stop: breakdown().stoppable, restart: breakdown().restartable }[action]
+  async function runAction(action: SideCarAction, explicitTargets?: SideCar[]) {
+    const targets =
+      explicitTargets ?? { start: breakdown().startable, stop: breakdown().stoppable, restart: breakdown().restartable }[action]
     if (targets.length === 0 || busy()) return
 
     // Start is not destructive, so it runs without asking; stop and restart kill processes.
@@ -248,6 +249,20 @@ export const SideCarsListCard: Component = () => {
                         <Loader2 class="w-3 h-3 animate-spin" aria-label={t("sidecars.actions.working")} />
                       </Show>
                     </span>
+                    <Show when={sidecar.status !== "running"}>
+                      <button
+                        type="button"
+                        class="selector-button selector-button-secondary"
+                        disabled={busy() || !sidecar.startCommand}
+                        title={sidecar.startCommand ? t("sidecars.actions.start") : t("sidecars.actions.error.no_start_command")}
+                        aria-label={t("sidecars.actions.startOne", { name: sidecar.name })}
+                        onClick={() => void runAction("start", [sidecar])}
+                      >
+                        <Show when={workingIds().has(sidecar.id) && pendingAction() === "start"} fallback={<Play class="w-4 h-4" />}>
+                          <Loader2 class="w-4 h-4 animate-spin" />
+                        </Show>
+                      </button>
+                    </Show>
                     <button
                       type="button"
                       class="selector-button selector-button-secondary"

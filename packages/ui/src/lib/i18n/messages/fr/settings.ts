@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Arrêté, mais rien ne l’a relancé. Définissez une commande de démarrage ou utilisez un superviseur comme launchd KeepAlive.",
   "sidecars.actions.error.failed": "L’action a échoué",
   "sidecars.actions.start": "Démarrer",
+  "sidecars.actions.startOne": "Démarrer {name}",
   "sidecars.actions.result.started": "SideCars démarrés : {count}",
   "sidecars.actions.error.no_start_command": "Aucune commande de démarrage définie. Ajoutez-en une avec le bouton de modification.",
   "sidecars.form.startCommand": "Commande de démarrage",

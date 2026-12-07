@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "已停止，但没有程序将其重新拉起。请设置启动命令，或使用 launchd KeepAlive 之类的守护程序。",
   "sidecars.actions.error.failed": "操作失败",
   "sidecars.actions.start": "启动",
+  "sidecars.actions.startOne": "启动 {name}",
   "sidecars.actions.result.started": "已启动的 SideCar：{count}",
   "sidecars.actions.error.no_start_command": "未设置启动命令。请使用编辑按钮添加。",
   "sidecars.form.startCommand": "启动命令",

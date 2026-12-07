@@ -437,6 +437,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Detenido, pero nada lo reinició. Define un comando de inicio o usa un supervisor como launchd KeepAlive.",
   "sidecars.actions.error.failed": "La acción falló",
   "sidecars.actions.start": "Iniciar",
+  "sidecars.actions.startOne": "Iniciar {name}",
   "sidecars.actions.result.started": "SideCars iniciados: {count}",
   "sidecars.actions.error.no_start_command": "No hay comando de inicio. Añade uno con el botón de editar.",
   "sidecars.form.startCommand": "Comando de inicio",

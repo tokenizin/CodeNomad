@@ -415,6 +415,7 @@ export const settingsMessages = {
   "sidecars.actions.error.not_respawned": "Dihentikan, tetapi tidak ada yang memulainya kembali. Atur perintah mulai atau gunakan supervisor seperti launchd KeepAlive.",
   "sidecars.actions.error.failed": "Tindakan gagal",
   "sidecars.actions.start": "Mulai",
+  "sidecars.actions.startOne": "Mulai {name}",
   "sidecars.actions.result.started": "SideCar dimulai: {count}",
   "sidecars.actions.error.no_start_command": "Perintah mulai belum diatur. Tambahkan dengan tombol ubah.",
   "sidecars.form.startCommand": "Perintah mulai",
