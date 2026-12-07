@@ -1,6 +1,6 @@
 import type { ModelAvailability } from "../../../ui/src/types/session"
 import { createLogger } from "../logger"
-import { syncAllProviders, syncProviderModels, clearSyncCache, getProviderConfigs, getCachedSyncResults, getCachedModelMap, persistSyncedModelsToConfig, applyModelTestResults, getRemovedModels, getModelSyncPaths } from "./service"
+import { syncAllProviders, syncProviderModels, clearSyncCache, getProviderConfigs, getCachedSyncResults, getCachedModelMap, persistSyncedModelsToConfig, applyModelTestResults, getRemovedModels, getRemovedModelKeys, removeSyncedModels, getModelSyncPaths } from "./service"
 import { testModel, testModelsBatch, type TestModelOptions, type ModelTestResult } from "./tester"
 import type { ModelSyncResult } from "./service"
 
@@ -47,6 +47,16 @@ export interface TestModelResponse {
 
 export interface TestModelBatchResponse {
   results: ModelTestResult[]
+}
+
+export interface RemoveModelsRequest {
+  models: Array<{ providerId: string; modelId: string }>
+}
+
+export interface RemoveModelsResponse {
+  removed: number
+  alreadyRemoved: number
+  configRemoved: number
 }
 
 export interface ProviderConfigsResponse {
@@ -123,6 +133,30 @@ export async function handleTestModelsBatch(request: Request): Promise<Response>
   }
 }
 
+// Remove models from the model list (persisted; survives re-sync and restart)
+export async function handleRemoveModels(request: Request): Promise<Response> {
+  try {
+    const body = (await request.json()) as Partial<RemoveModelsRequest> | null
+    const models = body?.models
+    if (!Array.isArray(models) || models.length === 0) {
+      return Response.json({ error: "models must be a non-empty array of { providerId, modelId }" }, { status: 400 })
+    }
+    if (models.some((m) => typeof m?.providerId !== "string" || typeof m?.modelId !== "string" || !m.providerId || !m.modelId)) {
+      return Response.json({ error: "every model needs a providerId and a modelId" }, { status: 400 })
+    }
+    const result: RemoveModelsResponse = removeSyncedModels(models)
+    log.info(
+      `Remove models: ${result.removed} removed, ${result.alreadyRemoved} already removed, ` +
+        `${result.configRemoved} deleted from opencode.json`,
+    )
+    return Response.json(result)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Remove failed"
+    log.error("Remove models failed: " + message)
+    return Response.json({ error: message }, { status: 500 })
+  }
+}
+
 // Get provider configs
 export async function handleGetProviderConfigs(): Promise<Response> {
   const providers = getProviderConfigs()
@@ -157,7 +191,8 @@ export async function handleGetCachedSync(): Promise<Response> {
       availability: model.availability,
     }
   }
-  return Response.json({ results, modelMap: flatMap })
+  // `removed` lets the model picker hide models the engine's own catalog still lists.
+  return Response.json({ results, modelMap: flatMap, removed: getRemovedModelKeys() })
 }
 
 // Persist synced models to opencode.json config
@@ -206,6 +241,11 @@ export async function handleModelSyncRoutes(request: Request, path: string): Pro
     return handleTestModelsBatch(request)
   }
   
+  // POST /api/model-sync/remove - remove models from the list (persisted)
+  if (method === "POST" && path === "/api/model-sync/remove") {
+    return handleRemoveModels(request)
+  }
+
   // GET /api/model-sync/removed - models removed after a 404/410, plus where state is stored
   if (method === "GET" && path === "/api/model-sync/removed") {
     return Response.json({ ...getModelSyncPaths(), removed: getRemovedModels() })

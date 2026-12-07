@@ -101,6 +101,11 @@ export function buildRecommendations(
     out.push("The provider returned a 5xx server error. Retry later; if it persists check the provider status page.")
   } else if (status === "unknown" && lower.startsWith("network error")) {
     out.push("Network unreachable. Verify connectivity and the provider base URL, then test again.")
+  } else if (status === "insufficient_funds" && lower.startsWith("usage limit reached")) {
+    out.push("The daily/weekly/monthly allowance for this key or plan is used up. Wait for the limit to reset, upgrade the plan, or switch to another key or provider.")
+    if (keyDocs) out.push(`Check usage and limits at ${keyDocs.label}: ${keyDocs.url}`)
+  } else if (status === "error" && lower.startsWith("desktop app only")) {
+    out.push("The provider only serves this model through its own desktop app / first-party client, so it cannot be called from here. Use it in that app, or remove it from the model list.")
   } else if (status === "insufficient_funds") {
     if (keyDocs) out.push(`Add credits / update billing at ${keyDocs.label}: ${keyDocs.url}`)
     out.push("The provider account has no usable credits or quota. Top up or switch to a key with access to this model.")
@@ -143,10 +148,53 @@ export function isGoneResponse(httpStatus: number, message: string): boolean {
  * errorDetails. "error" hides a model from the picker and drops it from
  * favourites, so a test run without keys must not produce it.
  */
+/**
+ * The provider says a daily/weekly/monthly allowance is used up ("daily limit
+ * reached", "monthly quota exceeded", 429 "…per day…"). Different from a
+ * transient rate limit: it stays blocked until the period resets. Requires an
+ * explicit period word so a bare "quota exceeded" keeps its billing meaning.
+ */
+const PERIOD_LIMIT_PATTERNS: readonly RegExp[] = [
+  /\b(daily|weekly|monthly)\s+(usage\s+|request\s+|token\s+|message\s+|free\s+)?(limit|quota|cap|allowance|allocation)\b/i,
+  /\b(limit|quota|cap|allowance)\b[^.]{0,40}\b(per|for the|this)\s+(day|week|month)\b/i,
+  /\b(reached|exceeded|exhausted|used up|hit)\b[^.]{0,40}\b(daily|weekly|monthly)\b/i,
+  /\b(daily|weekly|monthly)\b[^.]{0,40}\b(reached|exceeded|exhausted|used up|depleted)\b/i,
+]
+
+/**
+ * The model exists but the provider only serves it through its own desktop
+ * app / first-party client (OAuth "only authorized for use with Claude Code",
+ * "only available in the desktop app"), so API calls from here can never work.
+ */
+const DESKTOP_ONLY_PATTERNS: readonly RegExp[] = [
+  /\bonly\s+(be\s+)?(authori[sz]ed|available|supported|permitted|allowed|accessible|usable|works?)\b[^.]{0,60}\b(desktop|native app|official (app|client)|claude code|codex|cli)\b/i,
+  /\b(desktop|native)\s+(app|application|client)\b[^.]{0,40}\b(only|required)\b/i,
+  /\b(requires?|use)\s+(the\s+)?(official\s+)?(desktop|native)\s+(app|application|client)\b/i,
+  /\bnot\s+(available|supported)\s+(via|through|in|over)\s+(the\s+)?api\b/i,
+]
+
+/** Which period an allowance message refers to, for the details prefix. */
+function limitPeriod(message: string): string {
+  const match = message.match(/\b(daily|weekly|monthly|day|week|month)\b/i)
+  const word = match?.[1]?.toLowerCase() ?? "usage"
+  return ({ day: "daily", week: "weekly", month: "monthly" } as Record<string, string>)[word] ?? word
+}
+
 export function classifyError(error: unknown): { status: ModelStatus; details: string; unsupported?: boolean } {
   const message = error instanceof Error ? error.message : String(error)
   const lower = message.toLowerCase()
-  
+
+  // Desktop-app-only models: usable only inside the provider's own client.
+  // Kept (not `unsupported`) so the user can see and bulk-remove them.
+  if (DESKTOP_ONLY_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { status: "error", details: `Desktop app only: ${message}` }
+  }
+
+  // Daily/weekly/monthly allowance exhausted: blocked until the period resets.
+  if (PERIOD_LIMIT_PATTERNS.some((pattern) => pattern.test(message))) {
+    return { status: "insufficient_funds", details: `Usage limit reached (${limitPeriod(message)}): ${message}` }
+  }
+
   // Insufficient funds / billing errors
   if (
     lower.includes("insufficient") ||

@@ -1,0 +1,116 @@
+/* Model Sync: row selection column, bulk action bar, and status / error-type facet chips. */
+
+.model-sync-select-col {
+  width: 2rem;
+  padding-right: 0 !important;
+}
+
+.model-sync-checkbox {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--accent-base, currentColor);
+}
+
+.model-sync-table tbody tr.is-selected {
+  background: var(--surface-hover);
+}
+
+/* Bulk action bar (shown while rows are selected). */
+.model-sync-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8125rem;
+  border: 1px solid var(--border-base);
+  background: var(--surface-secondary);
+  color: var(--text-primary);
+}
+
+.model-sync-bulk-actions,
+.model-sync-bulk-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* .selector-button is full-width by default; keep bulk buttons compact. */
+.model-sync-bulk-button {
+  width: auto;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.model-sync-bulk-danger {
+  color: var(--error-text, #f87171);
+  border-color: var(--error-base, currentColor);
+}
+
+/* Facet chip groups (status / error type). */
+.model-sync-facets {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  flex-basis: 100%;
+}
+
+.model-sync-facet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.model-sync-facet-label {
+  min-width: 5rem;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.model-sync-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.75rem;
+  cursor: pointer;
+  border: 1px solid var(--border-muted);
+  background: transparent;
+  color: var(--text-secondary);
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.model-sync-chip:hover {
+  background: var(--surface-hover);
+}
+
+.model-sync-chip[data-active="true"] {
+  border-color: var(--accent-base, var(--border-base));
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.model-sync-chip:focus-visible {
+  outline: 2px solid var(--border-focus, var(--accent-base));
+  outline-offset: 2px;
+}
+
+.model-sync-chip-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-sync-chip {
+    transition: none;
+  }
+}

@@ -1109,11 +1109,14 @@ async function fetchProviders(instanceId: string): Promise<void> {
       lastTested: number
       availability?: ModelAvailability
     }> = {}
+    // "providerId/modelId" keys the user removed in the Model Sync dialog.
+    let removedModelKeys = new Set<string>()
     try {
       const syncResp = await fetch("/api/model-sync/cached")
       if (syncResp.ok) {
         const syncData = await syncResp.json()
         syncModelMap = syncData.modelMap ?? {}
+        removedModelKeys = new Set<string>(Array.isArray(syncData.removed) ? syncData.removed : [])
       }
     } catch {
       // Non-fatal — sync data is optional enhancement
@@ -1123,7 +1126,9 @@ async function fetchProviders(instanceId: string): Promise<void> {
       id: provider.id,
       name: provider.name,
       defaultModelId: response.default?.[provider.id],
-      models: Object.entries(provider.models).map(([id, model]) => {
+      models: Object.entries(provider.models)
+        .filter(([id]) => !removedModelKeys.has(`${provider.id}/${id}`))
+        .map(([id, model]) => {
         const syncKey = `${provider.id}/${id}`
         const syncEntry = syncModelMap[syncKey]
         return {

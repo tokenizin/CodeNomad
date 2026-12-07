@@ -1,5 +1,6 @@
 import { Button } from "@kobalte/core/button"
 import {
+  createEffect,
   createSignal,
   onMount,
   onCleanup,
@@ -8,7 +9,7 @@ import {
   createMemo,
   For,
 } from "solid-js"
-import { Cpu, RefreshCw, Terminal, Image, Brain, Music, AlertCircle, AlertTriangle, CheckCircle, Info, Globe, Star, KeyRound, Clock } from "lucide-solid"
+import { Cpu, Monitor, RefreshCw, Terminal, Image, Brain, Music, AlertCircle, AlertTriangle, CheckCircle, Info, Globe, Star, KeyRound, Clock } from "lucide-solid"
 
 import { useI18n, type TranslateParams } from "../../lib/i18n"
 import {
@@ -23,6 +24,17 @@ import {
   type SyncedModelRow,
 } from "../../lib/model-sync/filter-models"
 import { createModelSyncApi, type ModelSyncApi } from "../../lib/model-sync/api"
+import { errorTypeOf, type ErrorType } from "../../lib/model-sync/error-type"
+import {
+  EMPTY_SELECTION,
+  pruneSelection,
+  selectedRows,
+  selectionState,
+  toggleKey,
+  toggleRows,
+  type Selection,
+} from "../../lib/model-sync/selection"
+import { ModelSyncBulkBar } from "./model-sync-bulk-bar"
 import { ModelSyncFiltersBar } from "./model-sync-filters-bar"
 import { CAPABILITY_META } from "./model-sync-capabilities"
 
@@ -72,8 +84,21 @@ export const ModelSyncSettingsSection: Component = () => {
     setSelectedCapabilities((current) =>
       current.includes(capability) ? current.filter((c) => c !== capability) : [...current, capability],
     )
+  // Status / error-type facet chips (multi-select; OR within a facet, AND across filters).
+  const [selectedStatuses, setSelectedStatuses] = createSignal<string[]>([])
+  const [selectedErrorTypes, setSelectedErrorTypes] = createSignal<ErrorType[]>([])
+  const toggleIn = <T,>(current: T[], value: T): T[] =>
+    current.includes(value) ? current.filter((v) => v !== value) : [...current, value]
+  // Row selection (keys survive poll refreshes) for bulk test / remove.
+  const [selection, setSelection] = createSignal<Selection>(EMPTY_SELECTION)
   // Test-details dialog: the row whose details are open (null = closed).
   const [detailsRow, setDetailsRow] = createSignal<SyncedModelRow | null>(null)
+
+  // Drop selected keys whose rows disappeared (removed, or gone after a refresh).
+  createEffect(() => {
+    const rows = models()
+    setSelection((current) => pruneSelection(current, rows))
+  })
 
   const modelSyncApi: ModelSyncApi = createModelSyncApi({ fetchImpl: (input, init) => fetch(input, init) })
 
@@ -97,6 +122,8 @@ export const ModelSyncSettingsSection: Component = () => {
     setSelectedFilter("all")
     setSelectedProvider(null)
     setSelectedCapabilities([])
+    setSelectedStatuses([])
+    setSelectedErrorTypes([])
   }
 
   const rowsSignature = (rows: SyncedModelRow[]) =>
@@ -184,16 +211,20 @@ export const ModelSyncSettingsSection: Component = () => {
     }
   }
 
-  const handleTestModels = async () => {
+  // Test every row, or only `targets` (the selected rows).
+  const handleTestModels = async (targets?: SyncedModelRow[]) => {
+    const snapshot = models()
+    const toTest = targets ?? snapshot
+    if (toTest.length === 0) return
     setStatus("testing")
     setError(null)
     setTestSummary(null)
-    const snapshot = models()
-    // Show every row as "testing" while the batch runs
-    setModels(snapshot.map((m) => ({ ...m, status: "testing" })))
+    const testKeys = new Set(toTest.map((m) => rowKey(m.providerId, m.modelId)))
+    // Show the tested rows as "testing" while the batch runs
+    setModels(snapshot.map((m) => (testKeys.has(rowKey(m.providerId, m.modelId)) ? { ...m, status: "testing" } : m)))
     try {
       // API keys are resolved server-side from env; none are sent from here
-      const tests = snapshot.map((m) => ({
+      const tests = toTest.map((m) => ({
         providerId: m.providerId,
         modelId: m.modelId,
         timeoutMs: 15000,
@@ -250,6 +281,38 @@ export const ModelSyncSettingsSection: Component = () => {
       const err = e as Error
       setModels(snapshot) // restore previous statuses
       setError(t("settings.section.modelSync.testFailed", { message: err.message || t("settings.section.modelSync.unknownError") }))
+    } finally {
+      setStatus("idle")
+    }
+  }
+
+  // Remove the selected models from the list. Persisted server-side (removed
+  // list + opencode.json), so re-syncs and the model picker no longer include them.
+  const handleRemoveSelected = async () => {
+    const targets = selectedRows(selection(), models())
+    if (targets.length === 0) return
+    setStatus("testing") // reuse the busy state: disables the other actions
+    setError(null)
+    setTestSummary(null)
+    try {
+      const result = await modelSyncApi.removeModels({
+        models: targets.map((m) => ({ providerId: m.providerId, modelId: m.modelId })),
+      })
+      const gone = new Set(targets.map((m) => rowKey(m.providerId, m.modelId)))
+      const remaining = models().filter((m) => !gone.has(rowKey(m.providerId, m.modelId)))
+      setModels(remaining)
+      setSelection(EMPTY_SELECTION)
+      ensureProviderSelection(remaining)
+      setTestSummary(t("settings.section.modelSync.bulk.removed", { count: result.removed + result.alreadyRemoved }))
+      // The picker re-fetches providers and now skips the removed models
+      window.dispatchEvent(new CustomEvent("model-sync-complete"))
+    } catch (e: unknown) {
+      const err = e as Error
+      setError(
+        t("settings.section.modelSync.bulk.removeFailed", {
+          message: err.message || t("settings.section.modelSync.unknownError"),
+        }),
+      )
     } finally {
       setStatus("idle")
     }
@@ -332,6 +395,24 @@ export const ModelSyncSettingsSection: Component = () => {
         <span class="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium text-gray-400 bg-gray-400/10" title={errorDetails}>
           <Icon class="w-3 h-3" />
           {kind === "key" ? t("settings.section.modelSync.status.needsKey") : t("settings.section.modelSync.status.notVerified")}
+        </span>
+      )
+    }
+
+    // Definite, actionable failures that deserve their own badge instead of the
+    // generic "Insufficient funds" / "Error": period allowance used up, or a
+    // model the provider only serves through its own desktop app.
+    const special = errorTypeOf({ status, errorDetails })
+    if (special === "usage_limit" || special === "desktop_only") {
+      const Icon = special === "usage_limit" ? Clock : Monitor
+      const label =
+        special === "usage_limit"
+          ? t("settings.section.modelSync.status.limitReached")
+          : t("settings.section.modelSync.status.desktopOnly")
+      return (
+        <span class="flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium text-orange-400 bg-orange-400/10" title={errorDetails}>
+          <Icon class="w-3 h-3" />
+          {label}
         </span>
       )
     }
@@ -423,9 +504,18 @@ export const ModelSyncSettingsSection: Component = () => {
       providerId: selectedFilter() === "provider" ? selectedProvider() : null,
       capabilities: selectedCapabilities(),
       statusQuery: selectedFilter() === "status" ? searchQuery() : undefined,
+      statuses: selectedStatuses(),
+      errorTypes: selectedErrorTypes(),
     }),
   )
   const visibleModels = createMemo(() => visibleGroups().flatMap((group) => group.models))
+
+  // Selection derived views (header checkbox acts on the visible rows only)
+  const headerState = createMemo(() => selectionState(selection(), visibleModels()))
+  const hiddenSelectedCount = createMemo(
+    () => selection().size - selectedRows(selection(), visibleModels()).length,
+  )
+  const isBusy = () => status() !== "idle"
 
   // Keep the open details dialog in sync with refreshed rows (poll updates
   // status/errorDetails; the dialog reads the freshest record by key).
@@ -465,6 +555,13 @@ export const ModelSyncSettingsSection: Component = () => {
   // Recommendation text comes from the server result when cached; otherwise a
   // local mapping from the status kind keeps the dialog useful after reload.
   const recommendationsFor = (model: SyncedModelRow): string[] => {
+    const special = errorTypeOf(model)
+    if (special === "usage_limit") {
+      return ["The daily/weekly/monthly allowance for this key or plan is used up. Wait for the limit to reset, upgrade the plan, or switch to another key or provider."]
+    }
+    if (special === "desktop_only") {
+      return ["The provider only serves this model through its own desktop app, so it cannot be called from here. Use it in that app, or remove it from the model list."]
+    }
     const kind = statusKind(model)
     const local: Record<string, string[]> = {
       key: [
@@ -533,7 +630,7 @@ export const ModelSyncSettingsSection: Component = () => {
             <Button
               class="selector-button selector-button-secondary"
               disabled={status() !== "idle"}
-              onClick={handleTestModels}
+              onClick={() => void handleTestModels()}
             >
               {t("settings.section.modelSync.testModelsButton")}
             </Button>
@@ -602,6 +699,20 @@ export const ModelSyncSettingsSection: Component = () => {
             providerOptions={providerOptions()}
             selectedCapabilities={selectedCapabilities()}
             onToggleCapability={toggleCapability}
+            selectedStatuses={selectedStatuses()}
+            onToggleStatus={(value) => setSelectedStatuses((current) => toggleIn(current, value))}
+            selectedErrorTypes={selectedErrorTypes()}
+            onToggleErrorType={(value) => setSelectedErrorTypes((current) => toggleIn(current, value))}
+          />
+
+          {/* Bulk actions for the selected rows: test, or remove from the list */}
+          <ModelSyncBulkBar
+            selectedCount={selection().size}
+            hiddenSelectedCount={hiddenSelectedCount()}
+            busy={isBusy()}
+            onTestSelected={() => void handleTestModels(selectedRows(selection(), models()))}
+            onRemoveSelected={() => void handleRemoveSelected()}
+            onClearSelection={() => setSelection(EMPTY_SELECTION)}
           />
 
           {/* Visually-hidden polite announcement of the visible result count (P2-b) */}
@@ -618,6 +729,23 @@ export const ModelSyncSettingsSection: Component = () => {
             <table class="model-sync-table">
               <thead>
                 <tr>
+                  <th class="model-sync-select-col">
+                    <input
+                      type="checkbox"
+                      class="model-sync-checkbox"
+                      aria-label={t("settings.section.modelSync.bulk.selectAll")}
+                      title={t("settings.section.modelSync.bulk.selectAll")}
+                      checked={headerState() === "all"}
+                      ref={(el: HTMLInputElement) => {
+                        // `indeterminate` is a DOM property only (no attribute)
+                        createEffect(() => {
+                          el.indeterminate = headerState() === "some"
+                        })
+                      }}
+                      disabled={isBusy()}
+                      onChange={() => setSelection((current) => toggleRows(current, visibleModels()))}
+                    />
+                  </th>
                   <th style={{ color: "var(--text-muted)" }}>{t("settings.section.modelSync.provider")}</th>
                   <th style={{ color: "var(--text-muted)" }}>{t("settings.section.modelSync.modelName")}</th>
                   <th style={{ color: "var(--text-muted)" }}>{t("settings.section.modelSync.contextWindow")}</th>
@@ -632,12 +760,22 @@ export const ModelSyncSettingsSection: Component = () => {
                 {visibleGroups().map((group: ProviderGroup) => (
                   <>
                     <tr class="provider-group">
-                      <td colSpan={8} class="provider-header">
+                      <td colSpan={9} class="provider-header">
                         {t("settings.section.modelSync.provider")}: {group.providerName}
                       </td>
                     </tr>
                     {group.models.map((model: SyncedModelRow) => (
-                        <tr class="model-row">
+                        <tr class="model-row" classList={{ "is-selected": selection().has(rowKey(model.providerId, model.modelId)) }}>
+                        <td class="model-sync-select-col">
+                          <input
+                            type="checkbox"
+                            class="model-sync-checkbox"
+                            aria-label={t("settings.section.modelSync.bulk.selectRow", { name: model.modelName })}
+                            checked={selection().has(rowKey(model.providerId, model.modelId))}
+                            disabled={isBusy()}
+                            onChange={() => setSelection((current) => toggleKey(current, rowKey(model.providerId, model.modelId)))}
+                          />
+                        </td>
                         <td style={{ color: "var(--text-primary)" }}>{model.providerName}</td>
                         <td style={{ color: "var(--text-secondary)" }}>{model.modelName}</td>
                         <td style={{ color: "var(--text-secondary)" }}>{model.contextWindow}</td>

@@ -6,7 +6,9 @@
  * and types only, so they can be unit-tested with `node:test`.
  */
 
-export type ModelSyncFilter = "all" | "capabilities" | "provider" | "model" | "id" | "category" | "status"
+import { errorTypeOf, type ErrorType } from "./error-type"
+
+export type ModelSyncFilter ="all" | "capabilities" | "provider" | "model" | "id" | "category" | "status"
 
 export interface ModelCapabilities {
   tools: boolean
@@ -54,6 +56,17 @@ export interface ModelFilterOptions {
    * Empty/undefined → no restriction.
    */
   statusQuery?: string
+  /**
+   * Status facet (chips): a model's raw status must be one of these (OR within
+   * the facet, AND with every other filter). Empty/undefined → no restriction.
+   */
+  statuses?: readonly string[]
+  /**
+   * Error-type facet (chips): a model's failure class (see errorTypeOf) must be
+   * one of these. Rows with no error never match a non-empty facet.
+   * Empty/undefined → no restriction.
+   */
+  errorTypes?: readonly ErrorType[]
 }
 
 export const CAPABILITY_KEYS = ["tools", "image", "video", "reasoning", "audio", "cloud"] as const
@@ -200,6 +213,8 @@ export function providerGroups(models: readonly SyncedModelRow[], opts?: ModelFi
   const providerId = opts?.providerId ?? null
   const requiredCaps = opts?.capabilities ?? []
   const statusQuery = opts?.statusQuery
+  const statuses = opts?.statuses ?? []
+  const errorTypes = opts?.errorTypes ?? []
 
   const groups: ProviderGroup[] = []
   const byId = new Map<string, ProviderGroup>()
@@ -207,6 +222,11 @@ export function providerGroups(models: readonly SyncedModelRow[], opts?: ModelFi
     if (providerId && model.providerId !== providerId) continue
     if (!matchesFilter(model, filter, search, providerId, statusQuery)) continue
     if (requiredCaps.length > 0 && !requiredCaps.every((cap) => model.capabilities?.[cap])) continue
+    if (statuses.length > 0 && !statuses.includes(model.status)) continue
+    if (errorTypes.length > 0) {
+      const type = errorTypeOf(model)
+      if (!type || !errorTypes.includes(type)) continue
+    }
 
     let group = byId.get(model.providerId)
     if (!group) {
