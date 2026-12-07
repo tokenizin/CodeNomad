@@ -2,20 +2,11 @@ import { FastifyInstance } from "fastify"
 import { z } from "zod"
 import { existsSync } from "fs"
 import { open } from "fs/promises"
-import path from "path"
 import type { SideCarManager } from "../../sidecars/manager"
+import { sidecarLogPath } from "../../sidecars/process-control"
 
 interface RouteDeps {
   sidecarManager: SideCarManager
-}
-
-/**
- * Resolve the log file path for a given sidecar ID.
- * Logs are written to `logs/<id>.log` relative to the project root.
- * The CodeNomad server runs from the project root, so we use a relative path.
- */
-function resolveLogPath(id: string): string {
-  return path.join(process.cwd(), "logs", `${id}.log`)
 }
 
 const SideCarCreateSchema = z.object({
@@ -24,6 +15,8 @@ const SideCarCreateSchema = z.object({
   port: z.number().int().min(1).max(65535),
   insecure: z.boolean().default(false),
   prefixMode: z.enum(["strip", "preserve"]).default("strip"),
+  // Empty string means "none" (and clears it on update).
+  startCommand: z.string().trim().max(2000).optional(),
 })
 
 const SideCarUpdateSchema = SideCarCreateSchema.omit({ kind: true }).partial().refine((value) => Object.keys(value).length > 0, {
@@ -94,7 +87,7 @@ export function registerSideCarRoutes(app: FastifyInstance, deps: RouteDeps) {
   // ── Log tail SSE endpoint ──────────────────────────────────────────
   app.get<{ Params: { id: string } }>("/api/sidecars/:id/logs", async (request, reply) => {
     const { id } = request.params
-    const logPath = resolveLogPath(id)
+    const logPath = sidecarLogPath(id)
 
     if (!existsSync(logPath)) {
       reply.code(404)

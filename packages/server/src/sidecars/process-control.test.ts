@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
 import { spawn, type ChildProcess } from "node:child_process"
+import fs from "node:fs"
 import { createServer } from "node:net"
+import os from "node:os"
+import path from "node:path"
 import { afterEach, describe, it } from "node:test"
 
 import type { SideCar } from "../api-types"
@@ -9,7 +12,23 @@ import { findListeningPids, isPortOpen, parsePids, restartListener, SideCarContr
 
 const children = new Set<ChildProcess>()
 
-afterEach(() => {
+const tempDirs = new Set<string>()
+const startedPorts = new Set<number>()
+
+afterEach(async () => {
+  // Listeners started by a start command are detached and not in `children`.
+  for (const port of startedPorts) {
+    for (const pid of await findListeningPids(port)) {
+      try {
+        process.kill(pid, "SIGKILL")
+      } catch {
+        // already gone
+      }
+    }
+  }
+  startedPorts.clear()
+  for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true })
+  tempDirs.clear()
   for (const child of children) {
     try {
       child.kill("SIGKILL")
@@ -132,8 +151,92 @@ describe("restartListener", () => {
   })
 })
 
+function tempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sidecar-test-"))
+  tempDirs.add(dir)
+  return dir
+}
+
+/** A shell command that starts a listener on `port`, as a user would configure. */
+function listenCommand(port: number, extra = ""): string {
+  return `${extra}exec ${JSON.stringify(process.execPath)} -e ${JSON.stringify(LISTEN_SCRIPT(port))}`
+}
+
+describe("restartListener with a start command", () => {
+  it("runs the command after stopping an unsupervised process, logging its output", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+    const logPath = path.join(tempDir(), "logs", "svc.log")
+    await startListener(port)
+
+    await restartListener(port, {
+      graceMs: 3000,
+      respawnMs: 8000,
+      supervisorGraceMs: 400,
+      startCommand: { command: listenCommand(port, "echo starting-svc; "), logPath },
+    })
+
+    assert.equal(await isPortOpen(port), true)
+    assert.match(fs.readFileSync(logPath, "utf8"), /starting-svc/)
+    assert.match(fs.readFileSync(logPath, "utf8"), /ready/)
+  })
+
+  it("does not run the command when a supervisor already brought the port back", async () => {
+    const port = await freePort()
+    await startSupervised(port)
+    const marker = path.join(tempDir(), "ran")
+
+    await restartListener(port, {
+      graceMs: 3000,
+      respawnMs: 8000,
+      supervisorGraceMs: 6000,
+      startCommand: { command: `touch ${marker}`, logPath: path.join(tempDir(), "svc.log") },
+    })
+
+    assert.equal(await isPortOpen(port), true)
+    assert.equal(fs.existsSync(marker), false, "start command must not double-start a supervised SideCar")
+  })
+
+  it("starts a stopped SideCar that has a command", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+
+    await restartListener(port, {
+      respawnMs: 8000,
+      startCommand: { command: listenCommand(port), logPath: path.join(tempDir(), "svc.log") },
+    })
+
+    assert.equal(await isPortOpen(port), true)
+  })
+
+  it("fails fast with start_failed when the command exits non-zero", async () => {
+    const port = await freePort()
+    const started = Date.now()
+
+    await assert.rejects(
+      restartListener(port, { respawnMs: 10000, startCommand: { command: "echo boom >&2; exit 3", logPath: path.join(tempDir(), "svc.log") } }),
+      (error: unknown) => {
+        assert.ok(error instanceof SideCarControlError)
+        assert.equal(error.code, "start_failed")
+        assert.match(error.message, /exit code 3/)
+        return true
+      },
+    )
+    assert.ok(Date.now() - started < 5000, "must not wait out the full timeout")
+  })
+
+  it("reports start_failed when the command runs but never opens the port", async () => {
+    const port = await freePort()
+    await assert.rejects(
+      restartListener(port, { respawnMs: 700, startCommand: { command: "sleep 3", logPath: path.join(tempDir(), "svc.log") } }),
+      (error: unknown) => error instanceof SideCarControlError && error.code === "start_failed",
+    )
+  })
+})
+
 describe("SideCarManager.control", () => {
-  function createManager(records: Array<{ id: string; name: string; port: number }>) {
+  function createManager(records: Array<{ id: string; name: string; port: number; startCommand?: string }>) {
+    const patches: unknown[] = []
     const published: Array<{ type: string; sidecar?: SideCar }> = []
     const now = new Date().toISOString()
     const manager = new SideCarManager({
@@ -148,12 +251,12 @@ describe("SideCarManager.control", () => {
             updatedAt: now,
           })),
         }),
-        mergePatchOwner: () => undefined,
+        mergePatchOwner: (_scope: string, _owner: string, patch: unknown) => patches.push(patch),
       } as never,
       eventBus: { publish: (event: { type: string; sidecar?: SideCar }) => published.push(event) } as never,
       logger: { warn: () => undefined, info: () => undefined, error: () => undefined, debug: () => undefined } as never,
     })
-    return { manager, published }
+    return { manager, published, patches }
   }
 
   it("stops each port once for SideCars that share it, and isolates failures", async () => {
@@ -194,5 +297,30 @@ describe("SideCarManager.control", () => {
     assert.equal(result?.ok, false)
     assert.equal(result?.code, "not_respawned")
     assert.equal(result?.status, "stopped")
+  })
+
+  it("restarts a stopped SideCar with its start command and persists the command on update", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+    const cwd = process.cwd()
+    process.chdir(tempDir())
+    try {
+      const { manager, published, patches } = createManager([{ id: "svc", name: "Svc", port }])
+      await manager.list()
+
+      const updated = await manager.update("svc", { startCommand: `  ${listenCommand(port)}  ` })
+      assert.equal(updated.startCommand, listenCommand(port), "command is trimmed")
+      assert.ok(JSON.stringify(patches.at(-1)).includes("startCommand"), "command is persisted")
+      assert.ok(published.some((event) => event.sidecar?.startCommand), "other UIs are notified of the edit")
+
+      const [result] = await manager.control("restart", ["svc"])
+      assert.deepEqual([result?.ok, result?.status], [true, "running"])
+      assert.ok(fs.existsSync(path.join(process.cwd(), "logs", "svc.log")))
+
+      const cleared = await manager.update("svc", { startCommand: "" })
+      assert.equal(cleared.startCommand, undefined, "empty string clears the command")
+    } finally {
+      process.chdir(cwd)
+    }
   })
 })

@@ -3,23 +3,27 @@ import type { SideCar, SideCarActionResult } from "@codenomad/api-types"
 export interface SelectionBreakdown {
   /** Selected SideCars that still exist, in list order. */
   selected: SideCar[]
-  /** Selected SideCars that are running, so stop/restart can act on them. */
-  actionable: SideCar[]
-  /** Selected SideCars that are not running and will be skipped. */
+  /** Stop acts on running SideCars only: a stopped one has no process to stop. */
+  stoppable: SideCar[]
+  /** Restart acts on running SideCars, and on stopped ones that have a start command to launch. */
+  restartable: SideCar[]
+  /** Selected SideCars neither action can touch (stopped, no start command). */
   skipped: SideCar[]
 }
 
 /**
- * Split the current selection. Ids that no longer exist (deleted meanwhile)
- * are dropped, and only running SideCars are actionable: a stopped one has no
- * process to stop, and CodeNomad cannot launch one.
+ * Split the current selection by what each action can do. Ids that no longer
+ * exist (deleted meanwhile) are dropped.
  */
 export function partitionSelection(ordered: SideCar[], selectedIds: ReadonlySet<string>): SelectionBreakdown {
   const selected = ordered.filter((sidecar) => selectedIds.has(sidecar.id))
+  const running = (sidecar: SideCar) => sidecar.status === "running"
+  const restartable = selected.filter((sidecar) => running(sidecar) || Boolean(sidecar.startCommand))
   return {
     selected,
-    actionable: selected.filter((sidecar) => sidecar.status === "running"),
-    skipped: selected.filter((sidecar) => sidecar.status !== "running"),
+    stoppable: selected.filter(running),
+    restartable,
+    skipped: selected.filter((sidecar) => !running(sidecar) && !sidecar.startCommand),
   }
 }
 

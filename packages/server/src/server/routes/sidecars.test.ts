@@ -48,3 +48,40 @@ describe("POST /api/sidecars/actions", () => {
     await app.close()
   })
 })
+
+describe("start command validation", () => {
+  function createCrudApp() {
+    const seen: Array<[string, unknown]> = []
+    const app = Fastify()
+    registerSideCarRoutes(app, {
+      sidecarManager: {
+        create: async (input: unknown) => (seen.push(["create", input]), { id: "x" }),
+        update: async (id: string, input: unknown) => (seen.push([`update:${id}`, input]), { id }),
+      } as unknown as SideCarManager,
+    })
+    return { app, seen }
+  }
+
+  it("accepts a start command on create and passes it through trimmed", async () => {
+    const { app, seen } = createCrudApp()
+    const response = await app.inject({
+      method: "POST",
+      url: "/api/sidecars",
+      payload: { name: "Svc", port: 9000, startCommand: "  node svc.js  " },
+    })
+    assert.equal(response.statusCode, 201)
+    assert.equal((seen[0]![1] as { startCommand: string }).startCommand, "node svc.js")
+    await app.close()
+  })
+
+  it("lets an update clear the command with an empty string, but rejects oversized ones", async () => {
+    const { app, seen } = createCrudApp()
+    const cleared = await app.inject({ method: "PUT", url: "/api/sidecars/svc", payload: { startCommand: "" } })
+    assert.equal(cleared.statusCode, 200)
+    assert.deepEqual(seen[0], ["update:svc", { startCommand: "" }])
+
+    const tooLong = await app.inject({ method: "PUT", url: "/api/sidecars/svc", payload: { startCommand: "x".repeat(2001) } })
+    assert.equal(tooLong.statusCode, 400)
+    await app.close()
+  })
+})

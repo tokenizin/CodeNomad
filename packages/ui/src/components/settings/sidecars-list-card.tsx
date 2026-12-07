@@ -1,10 +1,10 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from "solid-js"
-import { Loader2, Power, RotateCw, Trash2 } from "lucide-solid"
-import type { SideCarAction, SideCarActionResult } from "@codenomad/api-types"
+import { Loader2, Pencil, Power, RotateCw, Trash2 } from "lucide-solid"
+import type { SideCar, SideCarAction, SideCarActionResult } from "@codenomad/api-types"
 import { useI18n } from "../../lib/i18n"
 import { serverApi } from "../../lib/api-client"
 import { partitionSelection, selectionAfterAction, splitResults } from "../../lib/sidecar-actions"
-import { showConfirmDialog } from "../../stores/alerts"
+import { showConfirmDialog, showPromptDialog } from "../../stores/alerts"
 import { sidecars, sidecarsLoading } from "../../stores/sidecars"
 
 interface ActionReportLine {
@@ -51,14 +51,14 @@ export const SideCarsListCard: Component = () => {
   function describeFailure(result: SideCarActionResult, name: string): string {
     const code = result.code ?? "failed"
     const reason =
-      code === "failed" || code === "unsupported"
+      code === "failed" || code === "unsupported" || code === "start_failed"
         ? `${t("sidecars.actions.error.failed")}${result.error ? ` (${result.error})` : ""}`
         : t(`sidecars.actions.error.${code}`)
     return t("sidecars.actions.error.line", { name, reason })
   }
 
   async function runAction(action: SideCarAction) {
-    const targets = breakdown().actionable
+    const targets = action === "stop" ? breakdown().stoppable : breakdown().restartable
     if (targets.length === 0 || busy()) return
 
     const confirmKey = `sidecars.actions.${action}.confirm.${targets.length === 1 ? "one" : "other"}` as const
@@ -94,6 +94,25 @@ export const SideCarsListCard: Component = () => {
     } finally {
       setPendingAction(null)
       setWorkingIds(new Set<string>())
+    }
+  }
+
+  async function handleEditStartCommand(sidecar: SideCar) {
+    const value = await showPromptDialog(t("sidecars.startCommand.prompt", { name: sidecar.name }), {
+      title: t("sidecars.startCommand.edit"),
+      inputLabel: t("sidecars.form.startCommand"),
+      inputPlaceholder: t("sidecars.form.startCommand.placeholder"),
+      inputDefaultValue: sidecar.startCommand ?? "",
+      confirmLabel: t("sidecars.startCommand.save"),
+    })
+    if (value === null || value.trim() === (sidecar.startCommand ?? "")) return
+
+    setReport([])
+    try {
+      // An empty string clears the command; the SSE update refreshes the list.
+      await serverApi.updateSidecar(sidecar.id, { startCommand: value.trim() })
+    } catch (error) {
+      setReport([{ tone: "error", text: error instanceof Error ? error.message : String(error) }])
     }
   }
 
@@ -151,27 +170,27 @@ export const SideCarsListCard: Component = () => {
               <button
                 type="button"
                 class="selector-button selector-button-secondary whitespace-nowrap"
-                disabled={busy() || breakdown().actionable.length === 0}
+                disabled={busy() || breakdown().restartable.length === 0}
                 onClick={() => void runAction("restart")}
               >
                 <Show when={pendingAction() === "restart"} fallback={<RotateCw class="w-4 h-4" />}>
                   <Loader2 class="w-4 h-4 animate-spin" />
                 </Show>
                 <span>
-                  {t("sidecars.actions.restart")} ({breakdown().actionable.length})
+                  {t("sidecars.actions.restart")} ({breakdown().restartable.length})
                 </span>
               </button>
               <button
                 type="button"
                 class="selector-button selector-button-secondary whitespace-nowrap"
-                disabled={busy() || breakdown().actionable.length === 0}
+                disabled={busy() || breakdown().stoppable.length === 0}
                 onClick={() => void runAction("stop")}
               >
                 <Show when={pendingAction() === "stop"} fallback={<Power class="w-4 h-4" />}>
                   <Loader2 class="w-4 h-4 animate-spin" />
                 </Show>
                 <span>
-                  {t("sidecars.actions.stop")} ({breakdown().actionable.length})
+                  {t("sidecars.actions.stop")} ({breakdown().stoppable.length})
                 </span>
               </button>
             </div>
@@ -208,6 +227,12 @@ export const SideCarsListCard: Component = () => {
                       <div class="settings-toggle-caption">
                         {t("sidecars.basePath")}: <code>/sidecars/{sidecar.id}</code> · {t(`sidecars.form.prefixMode.${sidecar.prefixMode}`)}
                       </div>
+                      <div class="settings-toggle-caption break-all">
+                        {t("sidecars.form.startCommand")}:{" "}
+                        <Show when={sidecar.startCommand} fallback={<span class="text-muted">{t("sidecars.startCommand.none")}</span>}>
+                          <code>{sidecar.startCommand}</code>
+                        </Show>
+                      </div>
                     </div>
                   </label>
 
@@ -217,6 +242,16 @@ export const SideCarsListCard: Component = () => {
                         <Loader2 class="w-3 h-3 animate-spin" aria-label={t("sidecars.actions.working")} />
                       </Show>
                     </span>
+                    <button
+                      type="button"
+                      class="selector-button selector-button-secondary"
+                      disabled={busy()}
+                      title={t("sidecars.startCommand.edit")}
+                      aria-label={t("sidecars.startCommand.edit")}
+                      onClick={() => void handleEditStartCommand(sidecar)}
+                    >
+                      <Pencil class="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       class="selector-button selector-button-secondary"

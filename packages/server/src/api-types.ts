@@ -338,6 +338,8 @@ export interface SideCar {
   port: number
   insecure: boolean
   prefixMode: SideCarPrefixMode
+  /** Shell command Restart runs when no supervisor brings the SideCar back. */
+  startCommand?: string
   status: SideCarStatus
   createdAt: string
   updatedAt: string
@@ -352,6 +354,7 @@ export type SideCarActionFailureCode =
   | "no_process"
   | "protected"
   | "not_respawned"
+  | "start_failed"
   | "unsupported"
   | "failed"
 

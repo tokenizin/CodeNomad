@@ -10,7 +10,7 @@ import type {
   SideCarPrefixMode,
   SideCarStatus,
 } from "../api-types"
-import { restartListener, SideCarControlError, stopListener } from "./process-control"
+import { restartListener, SideCarControlError, sidecarLogPath, stopListener } from "./process-control"
 
 interface SideCarManagerOptions {
   settings: SettingsService
@@ -25,6 +25,7 @@ interface SideCarConfigRecord {
   port: number
   insecure: boolean
   prefixMode: SideCarPrefixMode
+  startCommand?: string
   createdAt: string
   updatedAt: string
 }
@@ -69,6 +70,7 @@ export class SideCarManager {
     port: number
     insecure: boolean
     prefixMode: SideCarPrefixMode
+    startCommand?: string
   }): Promise<SideCar> {
     const normalizedName = input.name.trim()
     const id = this.buildSideCarId(normalizedName)
@@ -84,6 +86,7 @@ export class SideCarManager {
       port: input.port,
       insecure: input.insecure,
       prefixMode: input.prefixMode,
+      ...(input.startCommand?.trim() ? { startCommand: input.startCommand.trim() } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -102,6 +105,7 @@ export class SideCarManager {
       port: number
       insecure: boolean
       prefixMode: SideCarPrefixMode
+      startCommand: string
     }>,
   ): Promise<SideCar> {
     const record = this.requireConfig(id)
@@ -110,9 +114,15 @@ export class SideCarManager {
     record.port = typeof input.port === "number" ? input.port : record.port
     record.insecure = typeof input.insecure === "boolean" ? input.insecure : record.insecure
     record.prefixMode = typeof input.prefixMode === "string" ? input.prefixMode : record.prefixMode
+    if (typeof input.startCommand === "string") {
+      record.startCommand = input.startCommand.trim() || undefined
+    }
     record.updatedAt = new Date().toISOString()
 
     this.persistConfigs()
+    // The probe only publishes on a status change, but a start-command edit
+    // must reach other open UIs too.
+    this.publish(id)
     await this.refreshPortSideCar(id)
     return this.toSideCar(record)
   }
@@ -154,7 +164,13 @@ export class SideCarManager {
           if (action === "stop") {
             await stopListener(port)
           } else {
-            await restartListener(port)
+            // Same port means same process, so any entry's command will do.
+            const source = groupIds.map((id) => this.configs.get(id)!).find((record) => record.startCommand)
+            await restartListener(port, {
+              startCommand: source?.startCommand
+                ? { command: source.startCommand, logPath: sidecarLogPath(source.id) }
+                : undefined,
+            })
           }
         } catch (error) {
           failure =
@@ -245,6 +261,7 @@ export class SideCarManager {
       port: record.port,
       insecure: record.insecure,
       prefixMode: record.prefixMode,
+      ...(record.startCommand ? { startCommand: record.startCommand } : {}),
       status: runtime?.status ?? "stopped",
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -281,7 +298,8 @@ export class SideCarManager {
       const prefixMode = record.prefixMode === "preserve" ? "preserve" : "strip"
       const createdAt = typeof record.createdAt === "string" && record.createdAt ? record.createdAt : new Date().toISOString()
       const updatedAt = typeof record.updatedAt === "string" && record.updatedAt ? record.updatedAt : createdAt
-      records.push({ id, kind, name, port, insecure, prefixMode, createdAt, updatedAt })
+      const startCommand = typeof record.startCommand === "string" && record.startCommand.trim() ? record.startCommand.trim() : undefined
+      records.push({ id, kind, name, port, insecure, prefixMode, ...(startCommand ? { startCommand } : {}), createdAt, updatedAt })
     }
     return records
   }

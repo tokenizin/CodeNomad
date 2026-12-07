@@ -1,5 +1,7 @@
-import { execFile } from "node:child_process"
+import { execFile, spawn } from "node:child_process"
+import { closeSync, mkdirSync, openSync } from "node:fs"
 import { connect } from "node:net"
+import path from "node:path"
 import { promisify } from "node:util"
 import type { SideCarActionFailureCode } from "../api-types"
 
@@ -15,6 +17,11 @@ export class SideCarControlError extends Error {
     super(message)
     this.name = "SideCarControlError"
   }
+}
+
+/** Log file shared by the log-tail endpoint and start-command output. */
+export function sidecarLogPath(id: string): string {
+  return path.join(process.cwd(), "logs", `${id}.log`)
 }
 
 export function isPortOpen(port: number): Promise<boolean> {
@@ -116,29 +123,97 @@ export async function stopListener(port: number, options: StopOptions = {}): Pro
   throw new SideCarControlError("failed", `Port ${port} is still open after SIGKILL`)
 }
 
-export interface RestartOptions extends StopOptions {
-  /** How long to wait for a supervisor to bring the port back. */
-  respawnMs?: number
+export interface StartCommandSpec {
+  command: string
+  logPath: string
 }
 
 /**
- * Stop the listener and wait for its supervisor (launchd KeepAlive, pm2, ...)
- * to bring it back. CodeNomad does not know how to launch a SideCar itself, so
- * an unsupervised process stays down and `not_respawned` is raised.
+ * Run `command` through the shell, detached so the SideCar outlives CodeNomad,
+ * with output appended to `logPath`. Resolves once the port accepts
+ * connections. A command that exits non-zero first fails fast; one that exits 0
+ * (it daemonized, or handed off to another tool) keeps being waited on.
+ */
+export async function startCommandListener(port: number, spec: StartCommandSpec, timeoutMs: number): Promise<void> {
+  if (process.platform === "win32") {
+    throw new SideCarControlError("unsupported", "Start commands are not supported on Windows")
+  }
+
+  mkdirSync(path.dirname(spec.logPath), { recursive: true })
+  const logFd = openSync(spec.logPath, "a")
+  let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null
+  let spawnError: Error | null = null
+  try {
+    const child = spawn("/bin/sh", ["-c", spec.command], { detached: true, stdio: ["ignore", logFd, logFd] })
+    child.once("exit", (code, signal) => {
+      exit = { code, signal }
+    })
+    child.once("error", (error) => {
+      spawnError = error
+    })
+    child.unref()
+  } finally {
+    // The child holds its own copy of the descriptor.
+    closeSync(logFd)
+  }
+
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    if (await isPortOpen(port)) return
+    if (spawnError) {
+      throw new SideCarControlError("start_failed", `Could not run the start command: ${(spawnError as Error).message}`)
+    }
+    const finished = exit as { code: number | null; signal: NodeJS.Signals | null } | null
+    if (finished && (finished.code !== 0 || finished.signal)) {
+      const how = finished.signal ? `signal ${finished.signal}` : `exit code ${finished.code}`
+      throw new SideCarControlError("start_failed", `The start command exited early (${how}); see ${spec.logPath}`)
+    }
+    if (Date.now() >= deadline) {
+      throw new SideCarControlError(
+        "start_failed",
+        `Port ${port} did not open within ${Math.round(timeoutMs / 1000)}s of running the start command; see ${spec.logPath}`,
+      )
+    }
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS))
+  }
+}
+
+export interface RestartOptions extends StopOptions {
+  /** How long to wait for a supervisor to bring the port back, or for the start command to open it. */
+  respawnMs?: number
+  /**
+   * With a start command, how long a supervisor gets to relaunch the process
+   * on its own before the command is run. Avoids double-starting under launchd.
+   */
+  supervisorGraceMs?: number
+  startCommand?: StartCommandSpec
+}
+
+/**
+ * Stop the listener (if any) and bring it back. A supervisor (launchd
+ * KeepAlive, pm2, ...) is given a short window first; if the port stays closed
+ * and a start command is configured, that command is run. Without one, an
+ * unsupervised process stays down and `not_respawned` is raised.
  */
 export async function restartListener(port: number, options: RestartOptions = {}): Promise<void> {
   const respawnMs = options.respawnMs ?? 20000
+  const spec = options.startCommand
 
-  if (!(await isPortOpen(port))) {
+  if (await isPortOpen(port)) {
+    await stopListener(port, options)
+    if (spec) {
+      if (await waitForPort(port, true, options.supervisorGraceMs ?? 2500)) return
+    } else if (await waitForPort(port, true, respawnMs)) {
+      return
+    } else {
+      throw new SideCarControlError(
+        "not_respawned",
+        `Port ${port} did not come back within ${Math.round(respawnMs / 1000)}s; no supervisor restarted it and no start command is set`,
+      )
+    }
+  } else if (!spec) {
     throw new SideCarControlError("not_running", `Nothing is listening on port ${port}`)
   }
 
-  await stopListener(port, options)
-
-  if (!(await waitForPort(port, true, respawnMs))) {
-    throw new SideCarControlError(
-      "not_respawned",
-      `Port ${port} did not come back within ${Math.round(respawnMs / 1000)}s; no supervisor restarted it`,
-    )
-  }
+  await startCommandListener(port, spec!, respawnMs)
 }

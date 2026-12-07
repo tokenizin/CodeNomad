@@ -3,7 +3,7 @@ import { describe, it } from "node:test"
 import type { SideCar, SideCarActionResult } from "@codenomad/api-types"
 import { partitionSelection, selectionAfterAction, splitResults } from "./sidecar-actions"
 
-function sidecar(id: string, status: SideCar["status"]): SideCar {
+function sidecar(id: string, status: SideCar["status"], startCommand?: string): SideCar {
   return {
     id,
     kind: "port",
@@ -12,29 +12,39 @@ function sidecar(id: string, status: SideCar["status"]): SideCar {
     insecure: false,
     prefixMode: "strip",
     status,
+    ...(startCommand ? { startCommand } : {}),
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
   }
 }
 
 describe("partitionSelection", () => {
-  const ordered = [sidecar("a", "running"), sidecar("b", "stopped"), sidecar("c", "running")]
+  const ordered = [
+    sidecar("a", "running"),
+    sidecar("b", "stopped"),
+    sidecar("c", "running", "node c.js"),
+    sidecar("d", "stopped", "node d.js"),
+  ]
+  const ids = (list: SideCar[]) => list.map((item) => item.id)
 
-  it("only treats running SideCars as actionable and reports the rest as skipped", () => {
-    const result = partitionSelection(ordered, new Set(["a", "b"]))
-    assert.deepEqual(result.selected.map((item) => item.id), ["a", "b"])
-    assert.deepEqual(result.actionable.map((item) => item.id), ["a"])
-    assert.deepEqual(result.skipped.map((item) => item.id), ["b"])
+  it("lets Stop act only on running SideCars", () => {
+    const result = partitionSelection(ordered, new Set(["a", "b", "d"]))
+    assert.deepEqual(ids(result.stoppable), ["a"])
   })
 
-  it("drops selected ids that no longer exist", () => {
-    const result = partitionSelection(ordered, new Set(["c", "deleted"]))
-    assert.deepEqual(result.selected.map((item) => item.id), ["c"])
+  it("lets Restart act on running ones and on stopped ones that have a start command", () => {
+    const result = partitionSelection(ordered, new Set(["a", "b", "c", "d"]))
+    assert.deepEqual(ids(result.restartable), ["a", "c", "d"])
   })
 
-  it("keeps list order regardless of selection order", () => {
-    const result = partitionSelection(ordered, new Set(["c", "a"]))
-    assert.deepEqual(result.actionable.map((item) => item.id), ["a", "c"])
+  it("skips only SideCars neither action can touch", () => {
+    const result = partitionSelection(ordered, new Set(["a", "b", "d"]))
+    assert.deepEqual(ids(result.skipped), ["b"])
+  })
+
+  it("drops selected ids that no longer exist and keeps list order", () => {
+    const result = partitionSelection(ordered, new Set(["c", "deleted", "a"]))
+    assert.deepEqual(ids(result.selected), ["a", "c"])
   })
 })
 
