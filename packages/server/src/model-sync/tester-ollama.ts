@@ -30,18 +30,30 @@ export async function testModelViaOllama(options: TestModelOptions): Promise<Mod
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
     
-    const response = await fetch(`${baseUrl}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: modelId,
-        prompt: TEST_PROMPT,
-        stream: false,
-        options: { num_predict: TEST_MAX_TOKENS, temperature: 0 },
-      }),
-      signal: controller.signal,
-    })
-    
+    // Reasoning models (qwen3, deepseek-r1, ...) spend a small token budget on
+    // thinking and return an empty `response`, which reads as "not verified".
+    // `think: false` makes them answer directly. A server or model that rejects
+    // the flag is retried once without it.
+    const generate = (thinkOff: boolean) =>
+      fetch(`${baseUrl}/api/generate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: modelId,
+          prompt: TEST_PROMPT,
+          stream: false,
+          ...(thinkOff ? { think: false } : {}),
+          options: { num_predict: TEST_MAX_TOKENS, temperature: 0 },
+        }),
+        signal: controller.signal,
+      })
+
+    let response = await generate(true)
+    if (response.status === 400) {
+      const rejected = await response.clone().json().catch(() => ({}))
+      if (/think/i.test(String(rejected?.error ?? ""))) response = await generate(false)
+    }
+
     clearTimeout(timeoutId)
     const latencyMs = Date.now() - startTime
     

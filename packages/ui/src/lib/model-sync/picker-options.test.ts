@@ -303,6 +303,20 @@ describe('isVerifiedForPicker', () => {
     }
   })
 
+  it('offers a locally installed model without a passing test, except embedding models', () => {
+    assert.equal(isVerifiedForPicker({ installedLocally: true }), true)
+    // A failed or timed-out test says nothing about a model that is installed.
+    assert.equal(isVerifiedForPicker({ installedLocally: true, status: 'unknown', errorDetails: 'Timeout: model still loading' }), true)
+    assert.equal(isVerifiedForPicker({ installedLocally: true, status: 'error' }), true)
+    // Embedding models cannot chat.
+    assert.equal(
+      isVerifiedForPicker({ installedLocally: true, status: 'unknown', errorDetails: 'Not verified: embedding model, it cannot acknowledge a chat prompt' }),
+      false,
+    )
+    // The exception is local only.
+    assert.equal(isVerifiedForPicker({ status: 'unknown' }), false)
+  })
+
   it('auto-switch prefers a verified replacement over a larger unverified one', () => {
     const current = model({
       id: 'cur',

@@ -35,6 +35,16 @@ describe("judgeAcknowledgment", () => {
     }
   })
 
+  it("accepts a reasoning-only Ollama reply as proof the model ran", () => {
+    const reply = extractReply("ollama", { response: "", thinking: "hmm, say OK", done_reason: "length" })
+    assert.equal(reply.thoughtOnly, true)
+    assert.equal(judgeAcknowledgment(reply).kind, "acknowledged")
+    // No thinking and no text is still empty.
+    assert.equal(judgeAcknowledgment(extractReply("ollama", { response: "" })).kind, "empty")
+    // Text that ignores the prompt is not rescued by a thinking field.
+    assert.equal(judgeAcknowledgment(extractReply("ollama", { response: "Hello", thinking: "x" })).kind, "wrong")
+  })
+
   it("reports empty replies with the finish reason", () => {
     const verdict = judgeAcknowledgment({ text: "  ", finish: "length" })
     assert.equal(verdict.kind, "empty")

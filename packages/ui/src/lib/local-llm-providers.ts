@@ -133,6 +133,8 @@ export function mergeLocalLlmProviders(existing: Provider[], localProvider: Prov
         id: configModel.id,
         name: liveMatch.name || configModel.name,
         providerId: localProvider.id,
+        // Present in live /api/tags: installed, so the picker offers it untested.
+        installedLocally: true,
       }
     })
     .filter((model): model is NonNullable<typeof model> => model !== null)

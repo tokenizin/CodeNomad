@@ -31,6 +31,7 @@ export interface PickerModelLike {
   errorDetails?: string
   availability?: ModelAvailability
   verifiedAt?: number
+  installedLocally?: boolean
   limit?: { context?: number }
   providerName?: string
 }
@@ -58,13 +59,25 @@ export function isUnavailableForPicker(model: PickerModelLike, checkedAt = 0): b
   return blocking(pickerAvailability(model, checkedAt))
 }
 
+/** The server's marker for an embedding model, which cannot answer a chat prompt. */
+const EMBEDDING_ONLY = /embedding model/i
+
 /**
  * The picker offers a model only after a model test got a reply that
  * acknowledged the test prompt (`verifiedAt`, set by the server). Untested,
  * unverifiable and failed models are left out: a model that merely exists in a
  * provider list proves nothing about whether it answers.
+ *
+ * Exception: a model the local Ollama server reports as installed
+ * (`installedLocally`) is offered without a test. It costs nothing to call, so a
+ * missing or failed test (a cold load that timed out, a reasoning model that
+ * spent its token budget thinking) must not hide it. Embedding models stay out,
+ * since they cannot chat.
  */
-export function isVerifiedForPicker(model: Pick<PickerModelLike, 'status' | 'verifiedAt'>): boolean {
+export function isVerifiedForPicker(
+  model: Pick<PickerModelLike, 'status' | 'verifiedAt' | 'installedLocally' | 'errorDetails'>,
+): boolean {
+  if (model.installedLocally) return !EMBEDDING_ONLY.test(model.errorDetails ?? '')
   return model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0
 }
 

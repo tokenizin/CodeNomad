@@ -81,6 +81,9 @@ describe("mergeLocalLlmProviders", () => {
       ["hermes3", "llama3.2", "qwen3-vl:235b"],
     )
     assert.equal(merged.find((provider) => provider.id === "openai")?.defaultModelId, "gpt-4o")
+    // Models Ollama reports as installed are flagged so the picker offers them untested.
+    assert.ok(ollama.models.every((model) => model.installedLocally === true))
+    assert.equal(merged.find((provider) => provider.id === "openai")?.models[0].installedLocally, undefined)
   })
 
   it("drops OpenCode models that are not pulled locally", () => {
