@@ -8,7 +8,15 @@ import { afterEach, describe, it } from "node:test"
 
 import type { SideCar } from "../api-types"
 import { SideCarManager } from "./manager"
-import { findListeningPids, isPortOpen, parsePids, restartListener, SideCarControlError, stopListener } from "./process-control"
+import {
+  findListeningPids,
+  isPortOpen,
+  parsePids,
+  resolveStartCwd,
+  restartListener,
+  SideCarControlError,
+  stopListener,
+} from "./process-control"
 
 const children = new Set<ChildProcess>()
 
@@ -234,6 +242,58 @@ describe("restartListener with a start command", () => {
   })
 })
 
+describe("start command working directory", () => {
+  it("runs the command in the configured directory", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+    const dir = fs.realpathSync(tempDir())
+    const logPath = path.join(tempDir(), "svc.log")
+
+    await restartListener(port, {
+      respawnMs: 8000,
+      startCommand: { command: listenCommand(port, "pwd; "), logPath, cwd: dir },
+    })
+
+    assert.ok(fs.readFileSync(logPath, "utf8").split("\n").includes(dir), "pwd must print the configured directory")
+  })
+
+  it("fails with start_failed, without running anything, when the directory is missing", async () => {
+    const port = await freePort()
+    const dir = tempDir()
+    const marker = path.join(dir, "ran")
+
+    await assert.rejects(
+      restartListener(port, {
+        startCommand: { command: `touch ${marker}`, logPath: path.join(dir, "svc.log"), cwd: path.join(dir, "missing") },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof SideCarControlError)
+        assert.equal(error.code, "start_failed")
+        assert.match(error.message, /Working directory does not exist/)
+        return true
+      },
+    )
+    assert.equal(fs.existsSync(marker), false)
+  })
+
+  it("rejects a file used as the working directory", async () => {
+    const dir = tempDir()
+    const file = path.join(dir, "file.txt")
+    fs.writeFileSync(file, "x")
+    await assert.rejects(
+      restartListener(await freePort(), { startCommand: { command: "true", logPath: path.join(dir, "svc.log"), cwd: file } }),
+      (error: unknown) => error instanceof SideCarControlError && error.code === "start_failed",
+    )
+  })
+
+  it("expands ~ and resolves relative paths", () => {
+    assert.equal(resolveStartCwd("~"), os.homedir())
+    assert.equal(resolveStartCwd("~/svc"), path.join(os.homedir(), "svc"))
+    assert.equal(resolveStartCwd("  sub/dir "), path.resolve("sub/dir"))
+    assert.equal(resolveStartCwd("/abs/path"), "/abs/path")
+  })
+})
+
 describe("SideCarManager.control", () => {
   function createManager(records: Array<{ id: string; name: string; port: number; startCommand?: string }>) {
     const patches: unknown[] = []
@@ -319,6 +379,31 @@ describe("SideCarManager.control", () => {
 
       const cleared = await manager.update("svc", { startCommand: "" })
       assert.equal(cleared.startCommand, undefined, "empty string clears the command")
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
+  it("persists startCwd, runs the restart in it, and clears it with an empty string", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+    const workDir = fs.realpathSync(tempDir())
+    const cwd = process.cwd()
+    process.chdir(tempDir())
+    try {
+      const { manager, patches } = createManager([{ id: "svc", name: "Svc", port }])
+      await manager.list()
+
+      const updated = await manager.update("svc", { startCommand: listenCommand(port, "pwd; "), startCwd: `  ${workDir}  ` })
+      assert.equal(updated.startCwd, workDir, "cwd is trimmed")
+      assert.ok(JSON.stringify(patches.at(-1)).includes("startCwd"), "cwd is persisted")
+
+      const [result] = await manager.control("restart", ["svc"])
+      assert.equal(result?.ok, true)
+      const log = fs.readFileSync(path.join(process.cwd(), "logs", "svc.log"), "utf8")
+      assert.ok(log.split("\n").includes(workDir), "the manager must pass the cwd through")
+
+      assert.equal((await manager.update("svc", { startCwd: "" })).startCwd, undefined)
     } finally {
       process.chdir(cwd)
     }

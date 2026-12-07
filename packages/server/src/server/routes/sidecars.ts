@@ -17,6 +17,7 @@ const SideCarCreateSchema = z.object({
   prefixMode: z.enum(["strip", "preserve"]).default("strip"),
   // Empty string means "none" (and clears it on update).
   startCommand: z.string().trim().max(2000).optional(),
+  startCwd: z.string().trim().max(1000).optional(),
 })
 
 const SideCarUpdateSchema = SideCarCreateSchema.omit({ kind: true }).partial().refine((value) => Object.keys(value).length > 0, {

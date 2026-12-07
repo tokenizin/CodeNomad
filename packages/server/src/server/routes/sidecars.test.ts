@@ -67,10 +67,12 @@ describe("start command validation", () => {
     const response = await app.inject({
       method: "POST",
       url: "/api/sidecars",
-      payload: { name: "Svc", port: 9000, startCommand: "  node svc.js  " },
+      payload: { name: "Svc", port: 9000, startCommand: "  node svc.js  ", startCwd: "  ~/svc  " },
     })
     assert.equal(response.statusCode, 201)
-    assert.equal((seen[0]![1] as { startCommand: string }).startCommand, "node svc.js")
+    const created = seen[0]![1] as { startCommand: string; startCwd: string }
+    assert.equal(created.startCommand, "node svc.js")
+    assert.equal(created.startCwd, "~/svc")
     await app.close()
   })
 
@@ -82,6 +84,9 @@ describe("start command validation", () => {
 
     const tooLong = await app.inject({ method: "PUT", url: "/api/sidecars/svc", payload: { startCommand: "x".repeat(2001) } })
     assert.equal(tooLong.statusCode, 400)
+
+    const cwdTooLong = await app.inject({ method: "PUT", url: "/api/sidecars/svc", payload: { startCwd: "x".repeat(1001) } })
+    assert.equal(cwdTooLong.statusCode, 400)
     await app.close()
   })
 })

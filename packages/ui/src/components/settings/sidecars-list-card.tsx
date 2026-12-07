@@ -4,8 +4,9 @@ import type { SideCar, SideCarAction, SideCarActionResult } from "@codenomad/api
 import { useI18n } from "../../lib/i18n"
 import { serverApi } from "../../lib/api-client"
 import { partitionSelection, selectionAfterAction, splitResults } from "../../lib/sidecar-actions"
-import { showConfirmDialog, showPromptDialog } from "../../stores/alerts"
+import { showConfirmDialog } from "../../stores/alerts"
 import { sidecars, sidecarsLoading } from "../../stores/sidecars"
+import { SideCarStartConfigDialog } from "./sidecar-start-config-dialog"
 
 interface ActionReportLine {
   tone: "success" | "error"
@@ -18,6 +19,7 @@ export const SideCarsListCard: Component = () => {
   const [workingIds, setWorkingIds] = createSignal<Set<string>>(new Set())
   const [pendingAction, setPendingAction] = createSignal<SideCarAction | null>(null)
   const [deletingId, setDeletingId] = createSignal<string | null>(null)
+  const [editingId, setEditingId] = createSignal<string | null>(null)
   const [report, setReport] = createSignal<ActionReportLine[]>([])
 
   let selectAllEl: HTMLInputElement | undefined
@@ -26,6 +28,7 @@ export const SideCarsListCard: Component = () => {
   const breakdown = createMemo(() => partitionSelection(orderedSidecars(), selectedIds()))
   const allSelected = createMemo(() => orderedSidecars().length > 0 && breakdown().selected.length === orderedSidecars().length)
   const someSelected = createMemo(() => breakdown().selected.length > 0 && !allSelected())
+  const editing = createMemo(() => orderedSidecars().find((sidecar) => sidecar.id === editingId()) ?? null)
   const busy = createMemo(() => pendingAction() !== null)
 
   // Read the signal before the ref check so the effect always subscribes, even
@@ -94,25 +97,6 @@ export const SideCarsListCard: Component = () => {
     } finally {
       setPendingAction(null)
       setWorkingIds(new Set<string>())
-    }
-  }
-
-  async function handleEditStartCommand(sidecar: SideCar) {
-    const value = await showPromptDialog(t("sidecars.startCommand.prompt", { name: sidecar.name }), {
-      title: t("sidecars.startCommand.edit"),
-      inputLabel: t("sidecars.form.startCommand"),
-      inputPlaceholder: t("sidecars.form.startCommand.placeholder"),
-      inputDefaultValue: sidecar.startCommand ?? "",
-      confirmLabel: t("sidecars.startCommand.save"),
-    })
-    if (value === null || value.trim() === (sidecar.startCommand ?? "")) return
-
-    setReport([])
-    try {
-      // An empty string clears the command; the SSE update refreshes the list.
-      await serverApi.updateSidecar(sidecar.id, { startCommand: value.trim() })
-    } catch (error) {
-      setReport([{ tone: "error", text: error instanceof Error ? error.message : String(error) }])
     }
   }
 
@@ -233,6 +217,11 @@ export const SideCarsListCard: Component = () => {
                           <code>{sidecar.startCommand}</code>
                         </Show>
                       </div>
+                      <Show when={sidecar.startCwd}>
+                        <div class="settings-toggle-caption break-all">
+                          {t("sidecars.form.startCwd")}: <code>{sidecar.startCwd}</code>
+                        </div>
+                      </Show>
                     </div>
                   </label>
 
@@ -248,7 +237,7 @@ export const SideCarsListCard: Component = () => {
                       disabled={busy()}
                       title={t("sidecars.startCommand.edit")}
                       aria-label={t("sidecars.startCommand.edit")}
-                      onClick={() => void handleEditStartCommand(sidecar)}
+                      onClick={() => setEditingId(sidecar.id)}
                     >
                       <Pencil class="w-4 h-4" />
                     </button>
@@ -267,6 +256,8 @@ export const SideCarsListCard: Component = () => {
           </Show>
         </Show>
       </div>
+
+      <SideCarStartConfigDialog sidecar={editing()} onClose={() => setEditingId(null)} />
     </div>
   )
 }

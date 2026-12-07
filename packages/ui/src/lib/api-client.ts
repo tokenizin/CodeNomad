@@ -318,6 +318,7 @@ export const serverApi = {
     insecure: boolean
     prefixMode: "strip" | "preserve"
     startCommand?: string
+    startCwd?: string
   }): Promise<SideCar> {
     return request<SideCar>("/api/sidecars", {
       method: "POST",
@@ -326,7 +327,7 @@ export const serverApi = {
   },
   updateSidecar(
     id: string,
-    payload: Partial<{ name: string; port: number; insecure: boolean; prefixMode: "strip" | "preserve"; startCommand: string }>,
+    payload: Partial<{ name: string; port: number; insecure: boolean; prefixMode: "strip" | "preserve"; startCommand: string; startCwd: string }>,
   ): Promise<SideCar> {
     return request<SideCar>(`/api/sidecars/${encodeURIComponent(id)}`, {
       method: "PUT",

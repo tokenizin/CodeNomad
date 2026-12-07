@@ -26,6 +26,7 @@ interface SideCarConfigRecord {
   insecure: boolean
   prefixMode: SideCarPrefixMode
   startCommand?: string
+  startCwd?: string
   createdAt: string
   updatedAt: string
 }
@@ -71,6 +72,7 @@ export class SideCarManager {
     insecure: boolean
     prefixMode: SideCarPrefixMode
     startCommand?: string
+    startCwd?: string
   }): Promise<SideCar> {
     const normalizedName = input.name.trim()
     const id = this.buildSideCarId(normalizedName)
@@ -87,6 +89,7 @@ export class SideCarManager {
       insecure: input.insecure,
       prefixMode: input.prefixMode,
       ...(input.startCommand?.trim() ? { startCommand: input.startCommand.trim() } : {}),
+      ...(input.startCwd?.trim() ? { startCwd: input.startCwd.trim() } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -106,6 +109,7 @@ export class SideCarManager {
       insecure: boolean
       prefixMode: SideCarPrefixMode
       startCommand: string
+      startCwd: string
     }>,
   ): Promise<SideCar> {
     const record = this.requireConfig(id)
@@ -116,6 +120,9 @@ export class SideCarManager {
     record.prefixMode = typeof input.prefixMode === "string" ? input.prefixMode : record.prefixMode
     if (typeof input.startCommand === "string") {
       record.startCommand = input.startCommand.trim() || undefined
+    }
+    if (typeof input.startCwd === "string") {
+      record.startCwd = input.startCwd.trim() || undefined
     }
     record.updatedAt = new Date().toISOString()
 
@@ -168,7 +175,7 @@ export class SideCarManager {
             const source = groupIds.map((id) => this.configs.get(id)!).find((record) => record.startCommand)
             await restartListener(port, {
               startCommand: source?.startCommand
-                ? { command: source.startCommand, logPath: sidecarLogPath(source.id) }
+                ? { command: source.startCommand, logPath: sidecarLogPath(source.id), cwd: source.startCwd }
                 : undefined,
             })
           }
@@ -262,6 +269,7 @@ export class SideCarManager {
       insecure: record.insecure,
       prefixMode: record.prefixMode,
       ...(record.startCommand ? { startCommand: record.startCommand } : {}),
+      ...(record.startCwd ? { startCwd: record.startCwd } : {}),
       status: runtime?.status ?? "stopped",
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
@@ -299,7 +307,19 @@ export class SideCarManager {
       const createdAt = typeof record.createdAt === "string" && record.createdAt ? record.createdAt : new Date().toISOString()
       const updatedAt = typeof record.updatedAt === "string" && record.updatedAt ? record.updatedAt : createdAt
       const startCommand = typeof record.startCommand === "string" && record.startCommand.trim() ? record.startCommand.trim() : undefined
-      records.push({ id, kind, name, port, insecure, prefixMode, ...(startCommand ? { startCommand } : {}), createdAt, updatedAt })
+      const startCwd = typeof record.startCwd === "string" && record.startCwd.trim() ? record.startCwd.trim() : undefined
+      records.push({
+        id,
+        kind,
+        name,
+        port,
+        insecure,
+        prefixMode,
+        ...(startCommand ? { startCommand } : {}),
+        ...(startCwd ? { startCwd } : {}),
+        createdAt,
+        updatedAt,
+      })
     }
     return records
   }

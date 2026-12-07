@@ -340,6 +340,8 @@ export interface SideCar {
   prefixMode: SideCarPrefixMode
   /** Shell command Restart runs when no supervisor brings the SideCar back. */
   startCommand?: string
+  /** Directory the start command runs in. Defaults to the server's working directory. */
+  startCwd?: string
   status: SideCarStatus
   createdAt: string
   updatedAt: string

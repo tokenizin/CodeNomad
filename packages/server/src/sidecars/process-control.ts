@@ -1,6 +1,7 @@
 import { execFile, spawn } from "node:child_process"
-import { closeSync, mkdirSync, openSync } from "node:fs"
+import { closeSync, mkdirSync, openSync, statSync } from "node:fs"
 import { connect } from "node:net"
+import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import type { SideCarActionFailureCode } from "../api-types"
@@ -126,6 +127,28 @@ export async function stopListener(port: number, options: StopOptions = {}): Pro
 export interface StartCommandSpec {
   command: string
   logPath: string
+  /** Working directory; `~` and relative paths are resolved. Defaults to the server's. */
+  cwd?: string
+}
+
+/** Expand a leading `~` and resolve relative paths against the server's cwd. */
+export function resolveStartCwd(cwd: string): string {
+  const trimmed = cwd.trim()
+  if (trimmed === "~") return os.homedir()
+  if (trimmed.startsWith("~/")) return path.join(os.homedir(), trimmed.slice(2))
+  return path.resolve(trimmed)
+}
+
+function requireDirectory(dir: string) {
+  let isDirectory = false
+  try {
+    isDirectory = statSync(dir).isDirectory()
+  } catch {
+    // reported below
+  }
+  if (!isDirectory) {
+    throw new SideCarControlError("start_failed", `Working directory does not exist or is not a directory: ${dir}`)
+  }
 }
 
 /**
@@ -139,12 +162,16 @@ export async function startCommandListener(port: number, spec: StartCommandSpec,
     throw new SideCarControlError("unsupported", "Start commands are not supported on Windows")
   }
 
+  // Checked up front: spawn reports a bad cwd as ENOENT, which reads like a missing shell.
+  const cwd = spec.cwd ? resolveStartCwd(spec.cwd) : undefined
+  if (cwd) requireDirectory(cwd)
+
   mkdirSync(path.dirname(spec.logPath), { recursive: true })
   const logFd = openSync(spec.logPath, "a")
   let exit: { code: number | null; signal: NodeJS.Signals | null } | null = null
   let spawnError: Error | null = null
   try {
-    const child = spawn("/bin/sh", ["-c", spec.command], { detached: true, stdio: ["ignore", logFd, logFd] })
+    const child = spawn("/bin/sh", ["-c", spec.command], { detached: true, stdio: ["ignore", logFd, logFd], ...(cwd ? { cwd } : {}) })
     child.once("exit", (code, signal) => {
       exit = { code, signal }
     })

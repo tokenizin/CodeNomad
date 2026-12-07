@@ -21,6 +21,7 @@ export const SideCarsSettingsSection: Component = () => {
   const [insecure, setInsecure] = createSignal(false)
   const [prefixMode, setPrefixMode] = createSignal<"strip" | "preserve">("strip")
   const [startCommand, setStartCommand] = createSignal("")
+  const [startCwd, setStartCwd] = createSignal("")
   const [creating, setCreating] = createSignal(false)
   const [formError, setFormError] = createSignal<string | null>(null)
 
@@ -48,12 +49,14 @@ export const SideCarsSettingsSection: Component = () => {
         insecure: insecure(),
         prefixMode: prefixMode(),
         ...(startCommand().trim() ? { startCommand: startCommand().trim() } : {}),
+        ...(startCwd().trim() ? { startCwd: startCwd().trim() } : {}),
       })
       setName("")
       setPort("3000")
       setInsecure(false)
       setPrefixMode("strip")
       setStartCommand("")
+      setStartCwd("")
     } catch (error) {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
@@ -139,6 +142,19 @@ export const SideCarsSettingsSection: Component = () => {
               value={startCommand()}
               placeholder={t("sidecars.form.startCommand.placeholder")}
               onInput={(event) => setStartCommand(event.currentTarget.value)}
+            />
+          </div>
+
+          <div class="settings-toggle-row settings-toggle-row-compact">
+            <div class="min-w-0">
+              <div class="settings-toggle-title">{t("sidecars.form.startCwd")}</div>
+              <div class="settings-toggle-caption">{t("sidecars.form.startCwd.help")}</div>
+            </div>
+            <input
+              class="selector-input w-full max-w-xs flex-none"
+              value={startCwd()}
+              placeholder={t("sidecars.form.startCwd.placeholder")}
+              onInput={(event) => setStartCwd(event.currentTarget.value)}
             />
           </div>
 
