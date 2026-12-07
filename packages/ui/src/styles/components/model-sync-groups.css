@@ -1,0 +1,70 @@
+/* Collapsible provider groups in the Model Sync table (Settings → Model Sync).
+   Square corners per the styling guidelines. */
+
+.model-sync-table tbody tr.provider-group {
+  background: var(--surface-secondary);
+}
+
+.model-sync-table tbody tr.provider-group:hover {
+  background: var(--surface-hover);
+}
+
+.model-sync-table td.provider-header {
+  padding: 0;
+}
+
+/* The whole header row is the toggle: a real button, so Enter/Space work. */
+.model-sync-group-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.5rem 1rem;
+  background: none;
+  border: none;
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.model-sync-group-toggle:focus-visible {
+  outline: 2px solid var(--border-focus, var(--accent-base));
+  outline-offset: -2px;
+}
+
+.model-sync-group-count {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+/* Expand all / Collapse all, right-aligned above the table. */
+.model-sync-groups-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
+}
+
+/* .selector-button is full-width by default; keep this one compact. */
+.model-sync-groups-toggle-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  width: auto;
+  flex: 0 0 auto;
+}
+
+/* Providers that synced no models (they have no rows to hang a group on). */
+.model-sync-empty-providers {
+  margin-top: 0.75rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-sync-table tbody tr.provider-group {
+    transition: none !important;
+  }
+}

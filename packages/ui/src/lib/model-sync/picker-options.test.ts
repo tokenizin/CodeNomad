@@ -10,6 +10,7 @@ import {
   disclosureKey,
   formatWait,
   isUnavailableForPicker,
+  isVerifiedForPicker,
   remainsHiddenAfterWait,
   resolveAutoSwitch,
   sortModelsByContext,
@@ -285,5 +286,32 @@ describe('resolveAutoSwitch (T8 — D-4/D-8, AV-AC-16/17/18)', () => {
     if (after.kind !== 'switch') return
     assert.deepEqual(after.to, { providerId: 'p', modelId: 'best' })
     assert.notEqual(after.transitionKey, noAvailableKey)
+  })
+})
+
+// ── Only models whose reply acknowledged the test prompt are offered ────────
+
+describe('isVerifiedForPicker', () => {
+  it('requires an available status AND a verifiedAt stamp from a passing prompt test', () => {
+    assert.equal(isVerifiedForPicker({ status: 'available', verifiedAt: NOW }), true)
+    // Status alone is not proof: older tests only checked for an HTTP 200.
+    assert.equal(isVerifiedForPicker({ status: 'available' }), false)
+    assert.equal(isVerifiedForPicker({ status: 'available', verifiedAt: 0 }), false)
+    // A later failing test leaves a verifiedAt-less, non-available model.
+    for (const status of ['unknown', 'error', 'insufficient_funds', 'testing', undefined] as const) {
+      assert.equal(isVerifiedForPicker({ status, verifiedAt: NOW }), false, String(status))
+    }
+  })
+
+  it('auto-switch prefers a verified replacement over a larger unverified one', () => {
+    const current = model({
+      id: 'cur',
+      availability: unavailableAvailability('rate_limited', 'response_429', NOW, { availableAt: NOW + 60_000 }),
+    })
+    const big = model({ id: 'big', limit: { context: 1_000_000 } })
+    const verified = model({ id: 'ok', limit: { context: 8_000 }, status: 'available', verifiedAt: NOW })
+    const result = resolveAutoSwitch({ providerId: 'p', modelId: 'cur' }, [current, big, verified], NOW, null, () => '')
+    assert.equal(result.kind, 'switch')
+    if (result.kind === 'switch') assert.equal(result.to.modelId, 'ok')
   })
 })

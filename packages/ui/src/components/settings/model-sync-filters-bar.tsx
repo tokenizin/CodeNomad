@@ -2,7 +2,9 @@ import { createMemo, createSignal, For, onCleanup, onMount, type Component } fro
 
 import { useI18n } from "../../lib/i18n"
 import { CAPABILITY_KEYS, statusKind, type CapabilityKey, type ModelSyncFilter, type SyncedModelRow } from "../../lib/model-sync/filter-models"
+import type { ErrorType } from "../../lib/model-sync/error-type"
 import { CAPABILITY_META } from "./model-sync-capabilities"
+import { ModelSyncFacetFilters } from "./model-sync-facet-filters"
 
 // Display-status vocabulary for the "status" filter suggestions, in table order.
 const STATUS_ORDER = ["available", "key", "insufficient_funds", "error", "timeout", "other", "unknown"]
@@ -31,6 +33,12 @@ export interface ModelSyncFiltersBarProps {
   /** Capability icon toggles; a model must have ALL selected capabilities. */
   selectedCapabilities: readonly CapabilityKey[]
   onToggleCapability: (capability: CapabilityKey) => void
+  /** Status facet chips (raw status values). */
+  selectedStatuses: readonly string[]
+  onToggleStatus: (status: string) => void
+  /** Error-type facet chips. */
+  selectedErrorTypes: readonly ErrorType[]
+  onToggleErrorType: (type: ErrorType) => void
 }
 
 /**
@@ -279,6 +287,15 @@ export const ModelSyncFiltersBar: Component<ModelSyncFiltersBarProps> = (props) 
             }}
           </For>
         </div>
+
+        {/* Status + error-type facet chips (multi-select) */}
+        <ModelSyncFacetFilters
+          rows={props.rows}
+          selectedStatuses={props.selectedStatuses}
+          onToggleStatus={props.onToggleStatus}
+          selectedErrorTypes={props.selectedErrorTypes}
+          onToggleErrorType={props.onToggleErrorType}
+        />
     </div>
   )
 }

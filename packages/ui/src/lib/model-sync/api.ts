@@ -54,8 +54,16 @@ export interface ModelSyncTestResult {
   removed?: boolean
 }
 
+export interface ModelSyncRemoveResult {
+  removed: number
+  alreadyRemoved: number
+  configRemoved: number
+}
+
 export interface ModelSyncApi {
   getCachedModels(): Promise<{ results: unknown[]; modelMap?: Record<string, unknown> }>
+  /** Remove models from the list for good (persisted server-side). */
+  removeModels(input: { models: Array<{ providerId: string; modelId: string }> }): Promise<ModelSyncRemoveResult>
   syncModels(input: { providers: Array<{ id: string; name: string; models: Array<Record<string, unknown>> }> }): Promise<{ results: unknown[]; syncedAt: number }>
   persist(): Promise<{ success: boolean }>
   clearCache(): Promise<{ success: boolean }>
@@ -70,6 +78,19 @@ export function createModelSyncApi(options: ModelSyncApiClientOptions = {}): Mod
     async getCachedModels() {
       const data = await modelSyncFetch<{ results: unknown[]; modelMap?: Record<string, unknown> }>("/api/model-sync/cached", undefined, base.fetchImpl)
       return { results: data.results ?? [], modelMap: data.modelMap }
+    },
+
+    async removeModels(input) {
+      const data = await modelSyncFetch<Partial<ModelSyncRemoveResult>>("/api/model-sync/remove", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ models: input.models }),
+      }, base.fetchImpl)
+      return {
+        removed: Number(data.removed ?? 0),
+        alreadyRemoved: Number(data.alreadyRemoved ?? 0),
+        configRemoved: Number(data.configRemoved ?? 0),
+      }
     },
 
     async syncModels(input) {
