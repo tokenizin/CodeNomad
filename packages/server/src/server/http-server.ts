@@ -52,6 +52,7 @@ import { NotifyRegistry } from "../notify/registry.js"
 import { getAllTokidappSockets } from "./ws-socket-registry.js"  
 import { sendUnauthorized, wantsHtml } from "../auth/http-auth.js"
 import { resolveAuthProvider, resolveStarGuardPublicUrl, tryBootstrapCloudflareAccessSession } from "../auth/auth-provider.js"
+import { resolveUiSkin, uiSkinScript } from "./ui-skin.js"
 import { isMultiUserChatPath, isOwnerIdentity } from "../auth/owner-allowlist.js"
 import type { SpeechService } from "../speech/service.js"
 import { getTokidappDb } from "../lib/db.js"
@@ -314,7 +315,7 @@ export function createHttpServer(deps: HttpServerDeps) {
     const rawUrl = request.raw.url ?? request.url
     const pathname = (rawUrl.split("?")[0] ?? "").trim()
 
-    const publicApiPaths = new Set(["/api/auth/login", "/api/auth/quick-login", "/api/auth/token", "/api/auth/status", "/api/auth/logout", "/api/tokidapp/status", "/api/tokidapp/files/proxy", "/api/client-connections/pong"])
+    const publicApiPaths = new Set(["/api/auth/login", "/api/auth/quick-login", "/api/auth/token", "/api/auth/status", "/api/auth/logout", "/api/build-stamp", "/api/tokidapp/status", "/api/tokidapp/files/proxy", "/api/client-connections/pong"])
     const publicApiPrefixes = ["/api/tokidapp/files/local/", "/api/tokidapp/files/generated/"]
     const publicPagePaths = new Set(["/login", "/auth/starguard", "/constellation"])
     if (deps.authManager.isTokenBootstrapEnabled()) {
@@ -486,7 +487,7 @@ export function createHttpServer(deps: HttpServerDeps) {
   registerGitGraphRoutes(app, { workspaceManager: deps.workspaceManager, logger: deps.logger.child({ component: "gitgraph" }) })
   registerModelSyncRoutes(app)
   registerAgentSessionRoutes(app, { dispatcher: agentSessionDispatcher, logger: deps.logger.child({ component: "agent-sessions" }) })
-  registerLocalEngineRoutes(app, { settings: deps.settings, workspaceManager: deps.workspaceManager })
+  registerLocalEngineRoutes(app, { settings: deps.settings, workspaceManager: deps.workspaceManager, starGuardJwtHandler: deps.starGuardJwtHandler })
   registerInstanceProxyRoutes(app, { workspaceManager: deps.workspaceManager, logger: proxyLogger, modelThrottle })
   app.get("/api/model-throttle/metrics", async (_request, reply) => {
     reply.send({ config: modelThrottle.getConfig(), metrics: modelThrottle.getMetrics() })
@@ -1848,7 +1849,7 @@ function getBlockedSideCarRequestHeaders(): Set<string> {
 }
 
 function injectUiRuntimeConfig(html: string): string {
-  const script = `<script>window.__CODENOMAD_AUTH_PROVIDER__=${JSON.stringify(resolveAuthProvider())};window.__STARGUARD_PUBLIC_URL__=${JSON.stringify(resolveStarGuardPublicUrl())};(function(){var p=window.__CODENOMAD_AUTH_PROVIDER__;var h=(location.hostname||"").toLowerCase();var prestix=p==="cloudflare-access"||h==="prestix.vip"||h.endsWith(".prestix.vip");document.documentElement.dataset.silo=prestix?"prestix":"tokenizin";})();</script>`
+  const script = `<script>${uiSkinScript(resolveUiSkin())}window.__CODENOMAD_AUTH_PROVIDER__=${JSON.stringify(resolveAuthProvider())};window.__STARGUARD_PUBLIC_URL__=${JSON.stringify(resolveStarGuardPublicUrl())};(function(){var p=window.__CODENOMAD_AUTH_PROVIDER__;var h=(location.hostname||"").toLowerCase();var prestix=p==="cloudflare-access"||h==="prestix.vip"||h.endsWith(".prestix.vip");document.documentElement.dataset.silo=prestix?"prestix":"tokenizin";})();</script>`
   if (html.includes("</head>")) {
     return html.replace("</head>", `${script}</head>`)
   }

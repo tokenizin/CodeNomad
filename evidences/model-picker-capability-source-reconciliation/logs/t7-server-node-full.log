@@ -1,0 +1,433 @@
+(node:60739) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ cli upgrade
+  ✔ defaults to npm when no package manager can be detected (0.355708ms)
+  ✔ detects package managers from npm user agent (0.061583ms)
+  ✔ builds latest upgrade command by default (0.577709ms)
+  ✔ builds a versioned upgrade command (0.08175ms)
+  ✔ uses bun add for Bun installs (0.1145ms)
+✔ cli upgrade (1.890292ms)
+(node:60740) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ jev config
+  ✔ defaults to off so the gate can never surprise a running install (0.3845ms)
+  ✔ rejects invalid modes and thresholds instead of silently coercing them (0.213042ms)
+  ✔ normalizes the permission type list (0.925625ms)
+✔ jev config (2.048125ms)
+▶ jev client
+  ✔ posts the documented System One request shape (11.315416ms)
+  ✔ refuses to run without a key rather than sending an unauthenticated request (0.172792ms)
+  ✔ reports a timeout as its own code, not a generic network error (122.336208ms)
+  ✔ rejects a response whose answers are unusable rather than defaulting them to zero (0.481459ms)
+✔ jev client (134.560625ms)
+▶ jev gate policy
+  ✔ allows a low-risk action in enforce mode (0.233625ms)
+  ✔ escalates a destructive action to a human at the destructive threshold (0.06575ms)
+  ✔ denies only at the deny threshold (0.06225ms)
+  ✔ treats untrusted-input provenance as a separate escalation reason (0.051125ms)
+  ✔ never relaxes a baseline the harness already restricted (0.051708ms)
+  ✔ keeps a degraded verdict visibly degraded and un-enforced (0.043667ms)
+  ✔ never denies from a degraded feed (0.043833ms)
+  ✔ reports shadow-mode verdicts as advisory only (0.034ms)
+✔ jev gate policy (0.736375ms)
+▶ jev tool gate
+  ✔ skips permission types that are not gated without calling the API (0.198625ms)
+  ✔ degrades with a named reason when the key is missing, and says so (0.067583ms)
+  ✔ degrades with a named reason on an upstream failure instead of passing it as clear (0.332958ms)
+  ✔ caches answers for repeated identical actions and still applies fresh policy (0.223916ms)
+  ✔ counts what shadow mode would have done (0.187208ms)
+  ✔ keeps the state compact and labels truncation (0.270625ms)
+✔ jev tool gate (1.367ms)
+(node:60741) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ jev wire contract
+  ✔ sends the documented payload and reads typed answers back over real HTTP (20.745208ms)
+  ✔ stays inside its latency budget and reports a timeout as degraded (5.62825ms)
+✔ jev wire contract (26.9495ms)
+(node:60742) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ normalizeHost
+  ✔ strips a trailing /v1 so native Ollama endpoints resolve at the host root (0.355625ms)
+  ✔ strips a trailing /v1/ after removing trailing slashes (0.07975ms)
+  ✔ leaves a plain host unchanged (0.041958ms)
+  ✔ strips /v1 case-insensitively (0.0375ms)
+✔ normalizeHost (1.028375ms)
+▶ local llm service
+  ✔ returns an empty provider payload when Ollama is unreachable (11.711375ms)
+✔ local llm service (11.805375ms)
+▶ extractOllamaContextLength
+  ✔ reads the architecture-prefixed context_length from model_info (0.100458ms)
+  ✔ falls back to general.context_length when no architecture key exists (0.06175ms)
+  ✔ returns null when no context_length is advertised (0.045416ms)
+✔ extractOllamaContextLength (0.328958ms)
+▶ extractOllamaMaxOutput
+  ✔ parses num_predict from the parameters string (0.130458ms)
+  ✔ returns null when num_predict is absent (0.06225ms)
+✔ extractOllamaMaxOutput (0.2425ms)
+▶ getOllamaModelLimits
+  ✔ falls back to the Ollama maximum when /api/show is unreachable (1.146209ms)
+✔ getOllamaModelLimits (1.1865ms)
+▶ getOllamaModelDetails
+  ✔ falls back to 256K, no capabilities, and detects cloud ids when unreachable (0.277625ms)
+✔ getOllamaModelDetails (0.3075ms)
+▶ extractOllamaCapabilities
+  ✔ reads the capabilities array (0.100041ms)
+✔ extractOllamaCapabilities (0.124ms)
+(node:60743) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ normalizeAvailability — 429 Retry-After (T2 / AV-AC-5)
+  ✔ maps numeric seconds to absolute now + seconds*1000 (0.4695ms)
+  ✔ maps an HTTP-date Retry-After to that absolute time (0.097917ms)
+  ✔ falls back to a reset header when Retry-After is absent (0.113792ms)
+  ✔ keeps a 429 blocking with no restart time when no header exists (0.053542ms)
+  ✔ gives Retry-After precedence over reset headers and key data (0.058541ms)
+  ✔ parseRetryAfterMs rejects garbage rather than fabricating a countdown (0.052417ms)
+✔ normalizeAvailability — 429 Retry-After (T2 / AV-AC-5) (1.403916ms)
+▶ normalizeAvailability — 402 / quota / credits (T2 / AV-AC-8, 9)
+  ✔ maps 402 to insufficient_funds with response_402 source (0.55625ms)
+  ✔ maps exhausted free-tier key credits to quota_exhausted (0.096042ms)
+  ✔ maps exhausted paid credits to out_of_credits (0.060833ms)
+  ✔ treats a key with credits as available (not blocking) (0.108584ms)
+✔ normalizeAvailability — 402 / quota / credits (T2 / AV-AC-8, 9) (1.055625ms)
+▶ normalizeAvailability — no data (T2 / AV-AC-8)
+  ✔ returns unknown/null and keeps the model selectable (0.412958ms)
+  ✔ does not treat an empty header bag as data (0.046792ms)
+✔ normalizeAvailability — no data (T2 / AV-AC-8) (0.511583ms)
+▶ parseOpenRouterKey (T2 — key read parsing)
+  ✔ computes remaining credits from limit minus usage (0.170667ms)
+  ✔ flags exhausted free-tier quota and clamps negative remainders (0.060167ms)
+  ✔ reports no data when limit or body is missing (0.051542ms)
+✔ parseOpenRouterKey (T2 — key read parsing) (0.463833ms)
+(node:60744) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ provider registry
+  ✔ registers all seven providers as enabled (0.317333ms)
+  ✔ keeps the pre-existing providers registered (0.070459ms)
+✔ provider registry (0.697542ms)
+▶ cloudflare-ai-gateway
+  ✔ reads its models from the catalog (0.495208ms)
+  ✔ transforms into complete SyncedModel payloads (0.113666ms)
+  ✔ populates tools from the catalog (0.05275ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.307334ms)
+✔ cloudflare-ai-gateway (1.108875ms)
+▶ cloudflare-workers-ai
+  ✔ reads its models from the catalog (0.121834ms)
+  ✔ transforms into complete SyncedModel payloads (0.067208ms)
+  ✔ populates tools from the catalog (0.069625ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.349292ms)
+✔ cloudflare-workers-ai (0.775083ms)
+▶ deepinfra
+  ✔ reads its models from the catalog (0.1495ms)
+  ✔ transforms into complete SyncedModel payloads (0.056042ms)
+  ✔ populates tools from the catalog (0.03125ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.403917ms)
+  ✔ reports a missing key as an error instead of throwing (0.22625ms)
+✔ deepinfra (0.9895ms)
+▶ groq
+  ✔ reads its models from the catalog (0.154166ms)
+  ✔ transforms into complete SyncedModel payloads (0.054416ms)
+  ✔ populates tools from the catalog (0.032667ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.255833ms)
+  ✔ reports a missing key as an error instead of throwing (0.095292ms)
+✔ groq (0.676375ms)
+▶ longcat
+  ✔ reads its models from the catalog (0.108042ms)
+  ✔ transforms into complete SyncedModel payloads (0.047917ms)
+  ✔ populates tools from the catalog (0.022708ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.242542ms)
+✔ longcat (0.483833ms)
+▶ vercel
+  ✔ reads its models from the catalog (0.092583ms)
+  ✔ transforms into complete SyncedModel payloads (0.040834ms)
+  ✔ populates tools from the catalog (0.021042ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.195792ms)
+  ✔ reports a missing key as an error instead of throwing (0.041875ms)
+✔ vercel (0.466917ms)
+▶ xai
+  ✔ reads its models from the catalog (0.082167ms)
+  ✔ transforms into complete SyncedModel payloads (0.184584ms)
+  ✔ populates tools from the catalog (0.052292ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.373584ms)
+  ✔ reports a missing key as an error instead of throwing (0.077708ms)
+✔ xai (0.898875ms)
+▶ opencode
+  ✔ reads its models from the catalog (0.132625ms)
+  ✔ transforms into complete SyncedModel payloads (0.039792ms)
+  ✔ populates tools from the catalog (0.023708ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.2015ms)
+  ✔ reports a missing key as an error instead of throwing (0.043459ms)
+✔ opencode (0.534292ms)
+▶ capability specifics
+  ✔ flags groq whisper as audio (0.116167ms)
+  ✔ flags grok-4 as reasoning (0.038542ms)
+  ✔ flags image-input models as image capable (0.031625ms)
+✔ capability specifics (0.265ms)
+(node:60745) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ catalog loader
+  ✔ honours CODENOMAD_MODELS_CATALOG (0.351667ms)
+  ✔ returns every provider in the catalog (0.446083ms)
+  ✔ stamps the map key onto each model (0.106166ms)
+  ✔ returns [] for an unknown provider (0.0425ms)
+  ✔ looks up a single model by id (0.060834ms)
+  ✔ degrades to an empty catalog when the file is unreadable (0.202375ms)
+✔ catalog loader (1.652417ms)
+▶ catalogCapabilities
+  ✔ maps tool_call to tools and defaults the rest to false (0.110833ms)
+  ✔ maps attachment to image (0.053125ms)
+  ✔ maps reasoning (0.054291ms)
+  ✔ derives image/video/audio from declared input modalities (0.059542ms)
+  ✔ does not infer image from image-only output (0.040959ms)
+  ✔ never reports an empty capability object (0.041917ms)
+✔ catalogCapabilities (0.550084ms)
+▶ transformCatalogModels
+  ✔ produces the SyncedModel payload shape (0.141958ms)
+  ✔ falls back to the id when name is missing and 0 for absent limits (0.07475ms)
+  ✔ preserves every model (0.046167ms)
+✔ transformCatalogModels (0.347ms)
+▶ probeOpenAICompatibleModels
+  ✔ returns the served ids on success (15.836125ms)
+  ✔ reports a rejected key instead of throwing (1.478166ms)
+  ✔ reports a missing key without touching the network (0.072875ms)
+  ✔ reports an unreachable endpoint instead of throwing (0.262583ms)
+✔ probeOpenAICompatibleModels (23.035208ms)
+(node:60746) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ fetchOllamaModels
+  ✔ uses each model's official limits and capabilities from /api/show (27.553ms)
+  ✔ never gives every model the same window (regression: all showed 33K) (8.046167ms)
+✔ fetchOllamaModels (40.116625ms)
+▶ capability mapping
+  ✔ maps Ollama tags (0.079792ms)
+  ✔ guesses from the name when Ollama reports nothing (0.051333ms)
+✔ capability mapping (0.230875ms)
+(node:60747) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ T3 — applyModelTestResults carries availability beside legacy status
+  ✔ a 429 keeps legacy status "unknown" but carries rate_limited + Retry-After (2.36525ms)
+  ✔ a 402 still maps to insufficient_funds (regression) (0.9375ms)
+✔ T3 — applyModelTestResults carries availability beside legacy status (23.143791ms)
+▶ T3 — re-sync never resets a blocking record to bare unknown
+  ✔ preserves availability from previousMap after the cache TTL expires (0.8475ms)
+  ✔ preserves availability carried on configured models (0.306375ms)
+✔ T3 — re-sync never resets a blocking record to bare unknown (1.264708ms)
+▶ T3 — non-destructive removal list (AV-AC-11)
+  ✔ marking a model unavailable does not touch model-sync-removed.json (0.765167ms)
+✔ T3 — non-destructive removal list (AV-AC-11) (0.828917ms)
+▶ T4 — additive config marker + D-6 parser gate/fallback
+  ✔ the OpenCode parser fixture accepts the additive availability field (0.1515ms)
+  ✔ adds only the availability field and preserves a pinned model entry (1.528291ms)
+  ✔ writes the marker to the sidecar file when the parser rejects the field (1.388625ms)
+  ✔ clears the marker on recovery without deleting the model entry (1.539875ms)
+✔ T4 — additive config marker + D-6 parser gate/fallback (4.803ms)
+▶ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5)
+  ✔ includes availability on the flat modelMap alongside the legacy status (11.8755ms)
+✔ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5) (11.944625ms)
+▶ T4 — findOpencodeJson workspace-local preference (R3)
+  ✔ prefers process.cwd()/opencode.json over ~/starworld/opencode.json (1.321542ms)
+  ✔ falls back to ~/starworld/opencode.json when no workspace-local file exists (0.638125ms)
+  ✔ honours an explicit workspaceRoot argument (0.536208ms)
+✔ T4 — findOpencodeJson workspace-local preference (R3) (2.567542ms)
+▶ T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q2)
+  ✔ skips a provider absent from config when no apiKey is resolvable (1.218833ms)
+  ✔ creates a provider entry when absent but an env apiKey is resolvable (0.584209ms)
+  ✔ does not create an entry for a provider already present in config (0.491458ms)
+✔ T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q2) (2.366084ms)
+(node:60748) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ classifyError
+  ✔ No cookie auth credentials found -> unknown (0.593167ms)
+  ✔ x-api-key header is required -> unknown (0.075541ms)
+  ✔ API key not valid. Please pass a valid API key. -> unknown (0.040292ms)
+  ✔ HTTP 401: Unauthorized -> unknown (0.049875ms)
+  ✔ The operation was aborted. -> unknown (0.0395ms)
+  ✔ Unable to connect. Is the computer able to access the url? -> unknown (0.042166ms)
+  ✔ HTTP 429: Too Many Requests -> unknown (0.050084ms)
+  ✔ HTTP 503: Service Unavailable -> unknown (0.065917ms)
+  ✔ HTTP 402: Payment Required -> insufficient_funds (0.054291ms)
+  ✔ usage credits auto reload payment failed, update your payment method -> insufficient_funds (0.050625ms)
+  ✔ HTTP 410: Gone -> error (0.030542ms)
+  ✔ HTTP 404: Not Found -> error (0.028334ms)
+  ✔ labels timeouts and auth failures so the UI can tell them apart (0.104ms)
+✔ classifyError (16.088125ms)
+▶ testModel without a key
+  ✔ returns 'unknown' with a hint, without calling the provider (3.001709ms)
+✔ testModel without a key (3.061375ms)
+(node:60749) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ model throttle gateway
+  ✔ shares one concurrency budget across parallel callers and preserves FIFO (3.047917ms)
+  ✔ rejects overflow instead of growing the queue (0.47475ms)
+  ✔ supports cancellation and queue timeout with explicit errors (5.527ms)
+  ✔ retries rate-limited attempts with bounded backoff and counts physical attempts (0.262958ms)
+  ✔ re-admits every retry and never exceeds a one-per-minute rate window (0.183375ms)
+  ✔ honors and bounds Retry-After through the proxy gateway (19.536959ms)
+  ✔ keeps provider/model budgets independent (0.224542ms)
+  ✔ calculates latency percentile deterministically (0.051917ms)
+  ✔ publishes p50, p95, and p99 latency fields in the metrics snapshot (0.159291ms)
+✔ model throttle gateway (30.412292ms)
+(node:60750) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ buildOpencodeConfigContent
+  ✔ creates config content with the CodeNomad plugin (0.706625ms)
+  ✔ merges with existing JSONC content (0.209333ms)
+  ✔ does not duplicate the CodeNomad plugin (0.057333ms)
+✔ buildOpencodeConfigContent (1.493ms)
+▶ mergeOpencodeConfigLayers
+  ✔ deep-merges mcp enabled flags from the tunnel profile (0.128625ms)
+✔ mergeOpencodeConfigLayers (0.183958ms)
+(node:60751) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ config file routes
+  ✔ lists only allowlisted config file descriptors (67.321291ms)
+  ✔ returns empty content for an allowlisted missing file (2.76975ms)
+  ✔ creates parent directories when writing an allowlisted file (5.378375ms)
+  ✔ rejects unknown config file ids (4.4085ms)
+  ✔ returns a client error when writes fail (2.05425ms)
+✔ config file routes (82.713917ms)
+(node:60752) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ POST /workspaces/:id/plugin/jev/tool-gate
+  ✔ returns an enforced ask for a destructive bash action (74.328875ms)
+  ✔ never widens a baseline the harness already set to ask (4.983916ms)
+  ✔ reports a degraded feed as degraded, not as a clear pass (2.109583ms)
+  ✖ is inert when the gate is off (261.256ms)
+  ✔ rejects an unknown workspace and a malformed body (3.286041ms)
+  ✔ serves shadow-mode counters so a dry run can be audited (1.7615ms)
+✖ POST /workspaces/:id/plugin/jev/tool-gate (348.491542ms)
+(node:60753) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ T5 — redactProvidersResponse
+  ✔ owner caller receives the raw payload unchanged (0.45175ms)
+  ✔ non-owner caller: key === "[redacted]" and hasKey === true (0.175958ms)
+  ✔ non-owner caller: apiKey and authorization fields redacted (0.057041ms)
+  ✔ non-owner caller: options.headers.Authorization redacted by name (0.062875ms)
+  ✔ non-owner caller: secret-shaped header values redacted (xai- prefix) (0.059708ms)
+  ✔ non-owner caller: model.capabilities survive (redaction is secret-only) (0.051584ms)
+  ✔ non-owner caller: default map survives (0.056208ms)
+  ✔ non-owner caller: provider with no key has no hasKey flag (0.06175ms)
+  ✔ does not mutate the input payload (provider objects are copied) (0.066417ms)
+  ✔ handles missing providers array gracefully (0.400916ms)
+✔ T5 — redactProvidersResponse (2.178333ms)
+▶ T5 — redactErrorBody
+  ✔ owner receives the raw error body (0.147ms)
+  ✔ non-owner: secret-shaped string values redacted (0.056583ms)
+  ✔ non-owner: secret-named fields redacted by name (0.049834ms)
+  ✔ non-owner: nested objects are walked (0.04975ms)
+  ✔ non-owner: a bare secret string is redacted (0.032667ms)
+✔ T5 — redactErrorBody (0.44825ms)
+(node:60754) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ GET /api/notifications
+  ✔ returns 400 when instanceId is missing (68.612709ms)
+  ✔ returns empty array for unknown instance (2.1035ms)
+  ✔ lists all events for an instance (2.35375ms)
+  ✔ filters by since (1.237959ms)
+  ✔ filters by category (1.196542ms)
+  ✔ filters by multiple categories (comma-separated) (1.75325ms)
+  ✔ filters by priority (1.2545ms)
+  ✔ filters by severity (1.47ms)
+  ✔ filters by source (1.366833ms)
+  ✔ filters by eventType (2.359209ms)
+  ✔ filters by eventTypePattern (1.386291ms)
+  ✔ filters by unreadOnly (3.306708ms)
+  ✔ filters by escalationOnly (0.993167ms)
+  ✔ filters by helpRequired (0.946916ms)
+  ✔ applies limit (1.254166ms)
+  ✔ applies offset (0.876333ms)
+✔ GET /api/notifications (93.473875ms)
+▶ GET /api/notifications/:id
+  ✔ gets a single notification by id (0.8495ms)
+  ✔ returns 404 for unknown id (0.66ms)
+  ✔ returns 400 when instanceId is missing (0.854541ms)
+✔ GET /api/notifications/:id (2.479958ms)
+▶ POST /api/notifications
+  ✔ creates a notification and returns 201 (3.95975ms)
+  ✔ returns 400 when title is missing (1.2535ms)
+  ✔ returns 400 when body is empty (0.8995ms)
+✔ POST /api/notifications (6.254708ms)
+▶ PATCH /api/notifications/:id
+  ✔ updates a notification (1.268875ms)
+  ✔ returns 404 for unknown id (0.96725ms)
+  ✔ returns 400 when instanceId is missing (0.867042ms)
+✔ PATCH /api/notifications/:id (3.232875ms)
+▶ DELETE /api/notifications/:id
+  ✔ removes a notification (1.119959ms)
+  ✔ returns 404 for unknown id (0.85325ms)
+  ✔ returns 400 when instanceId is missing (0.965667ms)
+✔ DELETE /api/notifications/:id (3.072ms)
+▶ DELETE /api/notifications (clear instance)
+  ✔ clears all notifications for an instance (0.994167ms)
+  ✔ returns 400 when instanceId is missing (0.78425ms)
+✔ DELETE /api/notifications (clear instance) (1.884208ms)
+(node:60755) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ dashboard page and token gate
+  ✔ redirects to itself with the placeholder token, keeping projectRoot, and sets the project cookie (63.509917ms)
+  ✔ serves the page with rewritten asset URLs once the token is present (3.4985ms)
+  ✔ ignores a relative projectRoot (no cookie) (2.247583ms)
+  ✔ keeps the query when redirecting the legacy alias (2.201333ms)
+  ✔ serves assets from dist/assets and refuses traversal (3.534125ms)
+  ✔ reports availability and answers 503 HTML when the plugin is missing (5.991333ms)
+✔ dashboard page and token gate (81.661792ms)
+▶ auth gate predicate
+  ✔ covers the page, its assets and every data file, and nothing else (0.085708ms)
+✔ auth gate predicate (0.163375ms)
+▶ data endpoints
+  ✔ serves the graph with project-relative node paths and no host layout leaking (2.330541ms)
+  ✔ selects the project from ?projectRoot= over the cookie (1.603292ms)
+  ✔ answers 404 JSON for a missing graph (1.629667ms)
+  ✔ sanitises the domain graph too and serves meta.json (3.112083ms)
+  ✔ answers an empty 404 for absent optional files (2.565917ms)
+  ✔ defaults config.json and serves a project one when present (3.559709ms)
+  ✔ serves code-lessons.json verbatim when present (1.0515ms)
+  ✔ does not let a corrupt graph file through unsanitised (1.341666ms)
+✔ data endpoints (17.497875ms)
+▶ /file-content.json
+  ✔ previews a file listed in the graph, via an absolute or relative graph path (3.172666ms)
+  ✔ rejects missing, absolute, traversing and unlisted paths (7.073042ms)
+  ✔ refuses a symlink that points outside the project (1.309959ms)
+  ✔ refuses oversized and binary files (2.169625ms)
+✔ /file-content.json (13.895416ms)
+▶ /staleness.json
+  ✔ reports freshness for the knowledge and domain graphs through the plugin core (67.731584ms)
+  ✔ answers 501 when the installed plugin predates the freshness report (6.423959ms)
+  ✔ answers 404 when the project has no graph (1.542583ms)
+✔ /staleness.json (75.886583ms)
+(node:60756) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ resolveOpencodeServerAuth
+  ✔ uses configured OpenCode auth from workspace environment (0.641083ms)
+  ✔ uses process environment when workspace environment does not provide credentials (0.068208ms)
+  ✔ falls back to generated credentials (0.057375ms)
+✔ resolveOpencodeServerAuth (1.259292ms)
+ℹ tests 245
+ℹ suites 61
+ℹ pass 244
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 534.4525
+
+✖ failing tests:
+
+test at src/server/routes/jev-tool-gate.test.ts:1:3460
+✖ is inert when the gate is off (261.256ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'degraded'
+  - 'disabled'
+  
+      at TestContext.<anonymous> (/Users/alexshapiro/starworld/CodeNomad/packages/server/src/server/routes/jev-tool-gate.test.ts:119:12)
+      at process.processTicksAndRejections (node:internal/process/task_queues:104:5)
+      at async Test.run (node:internal/test_runner/test:1409:7)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'degraded',
+    expected: 'disabled',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }

@@ -1,0 +1,76 @@
+(node:9288) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ background workflows in the live reply
+  ✔ a workflow_start is handed out once, and does not change the visible reply (2.102959ms)
+  ✔ the card stays a plain tool call: no child session is linked to it (0.328625ms)
+  ✔ an event without a session id is ignored (0.14675ms)
+  ✔ the runner's session is an ordinary top-level session of the workflow_runner agent (0.204125ms)
+✔ background workflows in the live reply (4.00375ms)
+(node:9289) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ LocalEngineReply
+  ✔ builds ordered text and tool parts from Claude Code (Rust) events (1.867875ms)
+  ✔ shows the error when the engine fails and closes unfinished tools (0.261125ms)
+✔ LocalEngineReply (3.208125ms)
+▶ OpenCode-shaped parts
+  ✔ tool parts become tool cards (0.288583ms)
+  ✔ saved assistant parts are used on reload (0.427959ms)
+✔ OpenCode-shaped parts (0.921958ms)
+▶ catalog → pickers
+  ✔ agents start with the full agent and carry their own model (0.266709ms)
+  ✔ models become one provider; commands keep descriptions (0.374ms)
+✔ catalog → pickers (0.838ms)
+✔ catalog model details reach the picker (icons, Ctx, Free filter) (0.222667ms)
+✔ buildLocalEnginePrompt puts paths in the prompt and uploads pasted data (0.386958ms)
+✔ buildLocalEnginePrompt encodes non-base64 data URLs (0.301084ms)
+✔ historyToApiMessages matches the OpenCode message shape (0.3245ms)
+✔ isUnauthorizedError (0.296083ms)
+✔ usage events reach the reply and saved history (context meter) (0.280625ms)
+✔ Claude Code (Rust) agents don't inherit the last-clicked model (0.096792ms)
+▶ openCodeModelForSession — engine boundary helper
+  ✔ engine on: rust model passes through unchanged (AC-1, AC-3) (0.182208ms)
+  ✔ engine off + Ollama-backed: maps to the backing provider (AC-1, AC-4) (0.072625ms)
+  ✔ engine off + unknown backing (no detailsFrom): drops (AC-1, AC-4) (0.048334ms)
+  ✔ stale persisted session (model not in catalog): drops, never re-seeds (AC-1, AC-5) (0.044959ms)
+  ✔ backing provider absent from instanceProviders: drops (AC-1, AC-4) (0.052083ms)
+  ✔ non-rust model passes through unchanged regardless of engine state (0.147042ms)
+  ✔ undefined or empty model returns undefined (0.102291ms)
+✔ openCodeModelForSession — engine boundary helper (0.953ms)
+▶ delegated tasks in the live reply
+  ✔ three parallel tasks each get a view with their own prompt, ids and parts (1.277042ms)
+  ✔ each Task card is linked to its own task session, and the subagents' text stays out of the reply (0.515083ms)
+  ✔ the cards hand the renderer the session id it looks for (0.377042ms)
+  ✔ a card that is still running links too, and a plain tool does not (0.147042ms)
+  ✔ saved history keeps the link, so a reloaded Task card still opens its session (0.092333ms)
+  ✔ only the tasks that changed are reported, once (0.288083ms)
+  ✔ a failed task is failed, its siblings are not (0.290916ms)
+  ✔ a stream cut before the tasks end leaves them open until they are closed (1.691875ms)
+  ✔ a task's running tools are closed with it (0.200709ms)
+  ✔ a task delegated by a task is linked inside that task, not in the run's reply (0.191458ms)
+  ✔ a server that sends no session id (older, or no session) leaves the run exactly as before (0.248292ms)
+  ✔ the task session record is what the server lists for it (0.43ms)
+  ✔ a stream that ends with a task still open closes it as failed (28.553292ms)
+✔ delegated tasks in the live reply (34.809458ms)
+▶ a workflow session (orchestrator) in the live reply
+  ✔ its card opens a session holding the instructions and the handover call (0.526166ms)
+  ✔ the card the browser draws for it points at the session the task renderer will open (0.2195ms)
+✔ a workflow session (orchestrator) in the live reply (0.841125ms)
+▶ OpenCode's tools in the live reply (real agent output)
+  ✔ the run shows each tool as the card OpenCode would draw (0.251083ms)
+  ✔ a todo list is put where the todo card and the plan panel read it (0.146791ms)
+  ✔ a todo list is there while the call is running or failed too (0.260834ms)
+  ✔ an edit's output is a diff the edit card can draw, with the input names it reads (0.60725ms)
+  ✔ other tools get no todo metadata (0.130167ms)
+✔ OpenCode's tools in the live reply (real agent output) (1.520375ms)
+✔ a model's context window becomes its limit, so the meter can show what is left (0.084292ms)
+✔ usage reaches the reply, the saved history and a task's own view (context meter) (0.154584ms)
+✔ a question the agent asks is tracked until its tool call returns, for the run and for a task (0.23575ms)
+✔ a permission the agent asks for is tracked like a question, until its tool call returns (0.092833ms)
+ℹ tests 48
+ℹ suites 8
+ℹ pass 48
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 311.737833

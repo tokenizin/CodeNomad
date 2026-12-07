@@ -4,9 +4,12 @@ import {
   onMount,
   onCleanup,
   type Component,
+  type JSX,
   createMemo,
+  For,
+  Show,
 } from "solid-js"
-import { Cpu, RefreshCw, Terminal, Image, Brain, Music, AlertCircle, AlertTriangle, CheckCircle, Info, Globe, Star, KeyRound, Clock } from "lucide-solid"
+import { Cpu, RefreshCw, Terminal, Image, Brain, Music, AlertCircle, AlertTriangle, CheckCircle, Info, Globe, Star, KeyRound, Clock, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown } from "lucide-solid"
 
 import { useI18n, type TranslateParams } from "../../lib/i18n"
 import {
@@ -14,12 +17,22 @@ import {
   providerGroups,
   rowsFromSyncResults,
   rowKey,
+  statusKind,
   type CapabilityKey,
   type ModelSyncFilter,
   type ProviderGroup,
   type SyncedModelRow,
 } from "../../lib/model-sync/filter-models"
 import { createModelSyncApi, type ModelSyncApi } from "../../lib/model-sync/api"
+import {
+  allGroupsCollapsed,
+  collapseGroups,
+  emptyProviderNotes,
+  expandGroups,
+  toggleCollapsed,
+  type EmptyProviderNote,
+} from "../../lib/model-sync/provider-groups"
+import { testRequestFor } from "../../lib/model-sync/test-request"
 import { ModelSyncFiltersBar } from "./model-sync-filters-bar"
 import { CAPABILITY_META } from "./model-sync-capabilities"
 
@@ -69,6 +82,18 @@ export const ModelSyncSettingsSection: Component = () => {
     setSelectedCapabilities((current) =>
       current.includes(capability) ? current.filter((c) => c !== capability) : [...current, capability],
     )
+  // Test-details dialog: the row whose details are open (null = closed).
+  const [detailsRow, setDetailsRow] = createSignal<SyncedModelRow | null>(null)
+  // Provider groups the user has collapsed. Absent = expanded, so a provider
+  // that appears after a re-sync starts open. Independent of the model rows, so
+  // the 5s poll refresh never resets it.
+  const [collapsedProviders, setCollapsedProviders] = createSignal<ReadonlySet<string>>(new Set())
+  const isCollapsed = (providerId: string) => collapsedProviders().has(providerId)
+  // Providers whose sync returned no models. They have no rows, so without this
+  // they would silently disappear from the table.
+  const [emptyProviders, setEmptyProviders] = createSignal<EmptyProviderNote[]>([], {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
+  })
 
   const modelSyncApi: ModelSyncApi = createModelSyncApi({ fetchImpl: (input, init) => fetch(input, init) })
 
@@ -116,6 +141,7 @@ export const ModelSyncSettingsSection: Component = () => {
     try {
       const data = await modelSyncApi.getCachedModels()
       const cachedRows = rowsFromSyncResults(data.results)
+      setEmptyProviders(emptyProviderNotes(data.results))
       if (cachedRows.length > 0) {
         // REOPEN-AC-1: avoid unnecessary signal churn so poll refresh does not reset UI state.
         if (rowsSignature(cachedRows) !== rowsSignature(models())) {
@@ -145,6 +171,7 @@ export const ModelSyncSettingsSection: Component = () => {
     try {
       const data = await modelSyncApi.syncModels({ providers: [] })
       const syncedRows = rowsFromSyncResults(data.results)
+      setEmptyProviders(emptyProviderNotes(data.results))
       setModels(syncedRows)
       ensureProviderSelection(syncedRows)
       setStatus("syncComplete")
@@ -199,7 +226,8 @@ export const ModelSyncSettingsSection: Component = () => {
       const byKey = new Map<string, any>()
       for (const r of data.results) byKey.set(rowKey(r.providerId, r.modelId), r)
 
-      // Drop models the server removed (provider returned 404/410)
+      // Drop models the server removed (provider returned 404/410, or the model
+      // is unsupported by the provider: batch-only, BYOK, privacy-blocked, retired)
       const removedCount = snapshot.filter((m) => byKey.get(rowKey(m.providerId, m.modelId))?.removed).length
       const updated = snapshot
         .filter((m) => !byKey.get(rowKey(m.providerId, m.modelId))?.removed)
@@ -416,10 +444,82 @@ export const ModelSyncSettingsSection: Component = () => {
       filter: selectedFilter(),
       providerId: selectedFilter() === "provider" ? selectedProvider() : null,
       capabilities: selectedCapabilities(),
+      statusQuery: selectedFilter() === "status" ? searchQuery() : undefined,
     }),
   )
   const visibleModels = createMemo(() => visibleGroups().flatMap((group) => group.models))
 
+  // Keep the open details dialog in sync with refreshed rows (poll updates
+  // status/errorDetails; the dialog reads the freshest record by key).
+  const activeDetails = createMemo(() => {
+    const row = detailsRow()
+    if (!row) return null
+    return models().find((m) => rowKey(m.providerId, m.modelId) === rowKey(row.providerId, row.modelId)) ?? row
+  })
+
+  const statusLabel = (status: string | undefined) => {
+    const keys: Record<string, string> = {
+      available: "settings.section.modelSync.status.available",
+      insufficient_funds: "settings.section.modelSync.status.insufficientFunds",
+      error: "settings.section.modelSync.status.error",
+      testing: "settings.section.modelSync.status.testing",
+      unknown: "settings.section.modelSync.status.unknown",
+      key: "settings.section.modelSync.status.needsKey",
+      timeout: "settings.section.modelSync.status.notVerified",
+      other: "settings.section.modelSync.status.notVerified",
+    }
+    return status ? t(keys[status] ?? "settings.section.modelSync.status.unknown") : t("settings.section.modelSync.status.unknown")
+  }
+
+  const testRequestJson = (model: SyncedModelRow) => JSON.stringify(testRequestFor(model), null, 2)
+
+  // Recommendation text comes from the server result when cached; otherwise a
+  // local mapping from the status kind keeps the dialog useful after reload.
+  const recommendationsFor = (model: SyncedModelRow): string[] => {
+    const kind = statusKind(model)
+    const local: Record<string, string[]> = {
+      key: [
+        "Create or copy an API key in the provider console, then set it via the provider environment variable, provider.<id>.options.apiKey in opencode.json, or `opencode auth login`.",
+      ],
+      insufficient_funds: [
+        "The provider account has no usable credits or quota. Top up or switch to a key with access to this model.",
+      ],
+      timeout: [
+        "The provider did not answer within the timeout. For local providers verify the server is running (e.g. `ollama serve`), then raise the timeout and test again.",
+      ],
+      other: [
+        "The result was inconclusive. Test again later; check the provider status page for outages.",
+      ],
+      error: ["The provider no longer offers this model or rejects it for this account. It is removed from the model list."],
+    }
+    return local[kind] ?? []
+  }
+
+  // Render recommendation text; turn bare URLs into links.
+  const renderRecommendation = (rec: string, t: Translate): JSX.Element => {
+    const urlMatch = rec.match(/https?:\/\/\S+/)
+    if (!urlMatch) return rec
+    const url = urlMatch[0]
+    const before = rec.slice(0, urlMatch.index)
+    const after = rec.slice((urlMatch.index ?? 0) + url.length)
+    return (
+      <>
+        {before}
+        <a href={url} target="_blank" rel="noreferrer noopener">{url}</a>
+        {after}
+      </>
+    )
+  }
+
+
+  const toggleGroup = (providerId: string) => setCollapsedProviders((current) => toggleCollapsed(current, providerId))
+  const allCollapsed = createMemo(() => allGroupsCollapsed(collapsedProviders(), visibleGroups()))
+  const toggleAllGroups = () =>
+    setCollapsedProviders((current) =>
+      allGroupsCollapsed(current, visibleGroups()) ? expandGroups(current, visibleGroups()) : collapseGroups(current, visibleGroups()),
+    )
+  const modelCount = (count: number) =>
+    t(count === 1 ? "settings.section.modelSync.group.count.one" : "settings.section.modelSync.group.count.other", { count })
 
   return (
     <div class="settings-section-stack">
@@ -533,6 +633,17 @@ export const ModelSyncSettingsSection: Component = () => {
             <p class="text-muted-foreground">{t("settings.section.modelSync.noModelsYet")}</p>
           )}
 
+          {visibleGroups().length > 1 && (
+            <div class="model-sync-groups-toolbar">
+              <button type="button" class="selector-button selector-button-tertiary text-xs model-sync-groups-toggle-all" onClick={toggleAllGroups}>
+                <Show when={allCollapsed()} fallback={<ChevronsDownUp class="w-3 h-3" />}>
+                  <ChevronsUpDown class="w-3 h-3" />
+                </Show>
+                {allCollapsed() ? t("settings.section.modelSync.group.expandAll") : t("settings.section.modelSync.group.collapseAll")}
+              </button>
+            </div>
+          )}
+
           {visibleModels().length > 0 && (
             <div class="model-sync-table-scroll">
             <table class="model-sync-table">
@@ -549,39 +660,85 @@ export const ModelSyncSettingsSection: Component = () => {
                 </tr>
               </thead>
               <tbody>
-                {visibleGroups().map((group: ProviderGroup) => (
-                  <>
-                    <tr class="provider-group">
-                      <td colSpan={8} class="provider-header">
-                        {t("settings.section.modelSync.provider")}: {group.providerName}
-                      </td>
-                    </tr>
-                    {group.models.map((model: SyncedModelRow) => (
-                        <tr class="model-row">
-                        <td style={{ color: "var(--text-primary)" }}>{model.providerName}</td>
-                        <td style={{ color: "var(--text-secondary)" }}>{model.modelName}</td>
-                        <td style={{ color: "var(--text-secondary)" }}>{model.contextWindow}</td>
-                        <td>{capabilityIcons(model.capabilities)}</td>
-                        <td>
-                          <StatusIcon status={model.status} errorDetails={model.errorDetails} />
-                        </td>
-                        <td>
-                          <ModelIcon providerName={model.providerName} type={model.type} t={t} />
-                        </td>
-                        <td style={{ color: "var(--text-muted)" }}>
-                          {model.lastTested !== null && model.lastTested > 0 ? new Date(model.lastTested).toLocaleString() : t("settings.section.modelSync.lastTested.never")}
-                        </td>
-                        <td>
-                          {testModelButton(model)}
+                <For each={visibleGroups()}>
+                  {(group: ProviderGroup) => (
+                    <>
+                      <tr class="provider-group">
+                        <td colSpan={8} class="provider-header">
+                          <button
+                            type="button"
+                            class="model-sync-group-toggle"
+                            aria-expanded={!isCollapsed(group.providerId)}
+                            aria-label={t(
+                              isCollapsed(group.providerId) ? "settings.section.modelSync.group.expand" : "settings.section.modelSync.group.collapse",
+                              { provider: group.providerName },
+                            )}
+                            onClick={() => toggleGroup(group.providerId)}
+                          >
+                            <Show when={isCollapsed(group.providerId)} fallback={<ChevronDown class="w-4 h-4" />}>
+                              <ChevronRight class="w-4 h-4" />
+                            </Show>
+                            <span class="model-sync-group-name">{group.providerName}</span>
+                            <span class="model-sync-group-count">{modelCount(group.models.length)}</span>
+                          </button>
                         </td>
                       </tr>
-                    ))}
-                  </>
-                ))}
+                      <Show when={!isCollapsed(group.providerId)}>
+                        <For each={group.models}>
+                          {(model: SyncedModelRow) => (
+                            <tr class="model-row">
+                              <td style={{ color: "var(--text-primary)" }}>{model.providerName}</td>
+                              <td style={{ color: "var(--text-secondary)" }}>{model.modelName}</td>
+                              <td style={{ color: "var(--text-secondary)" }}>{model.contextWindow}</td>
+                              <td>{capabilityIcons(model.capabilities)}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="model-sync-status-cell"
+                                  title={t("settings.section.modelSync.details.tooltip")}
+                                  aria-label={t("settings.section.modelSync.details.tooltip")}
+                                  onClick={() => setDetailsRow(model)}
+                                >
+                                  <StatusIcon status={model.status} errorDetails={model.errorDetails} />
+                                </button>
+                              </td>
+                              <td>
+                                <ModelIcon providerName={model.providerName} type={model.type} t={t} />
+                              </td>
+                              <td style={{ color: "var(--text-muted)" }}>
+                                {model.lastTested !== null && model.lastTested > 0 ? new Date(model.lastTested).toLocaleString() : t("settings.section.modelSync.lastTested.never")}
+                              </td>
+                              <td>
+                                {testModelButton(model)}
+                              </td>
+                            </tr>
+                          )}
+                        </For>
+                      </Show>
+                    </>
+                  )}
+                </For>
               </tbody>
             </table>
             </div>
           )}
+
+          <Show when={emptyProviders().length > 0}>
+            <div class="model-sync-empty-providers" role="note">
+              <h5 class="model-sync-details-heading">{t("settings.section.modelSync.emptyProviders.title")}</h5>
+              <ul class="model-sync-details-list">
+                <For each={emptyProviders()}>
+                  {(note) => (
+                    <li>
+                      <strong>{note.providerName}</strong>
+                      {" — "}
+                      {note.reason || t("settings.section.modelSync.emptyProviders.noReason")}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
+          </Show>
 
           {models().length > 0 && visibleModels().length === 0 && (
             <div class="settings-sync-status">
@@ -600,6 +757,90 @@ export const ModelSyncSettingsSection: Component = () => {
           )}
         </div>
       </div>
+
+      {/* Test details dialog — opened by clicking a row's status badge */}
+      {(() => {
+        const details = activeDetails()
+        if (!details) return null
+        return (
+        <div
+          class="model-sync-details-overlay"
+          role="presentation"
+          onClick={() => setDetailsRow(null)}
+        >
+          <div
+            class="model-sync-details-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t("settings.section.modelSync.details.title")}
+            onClick={(e: MouseEvent) => e.stopPropagation()}
+          >
+            <div class="model-sync-details-header">
+              <h4>{t("settings.section.modelSync.details.title")}</h4>
+              <button
+                type="button"
+                class="selector-button selector-button-tertiary text-xs"
+                onClick={() => setDetailsRow(null)}
+                aria-label={t("settings.section.modelSync.details.close")}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div class="model-sync-details-body">
+              <dl class="model-sync-details-grid">
+                <dt>{t("settings.section.modelSync.provider")}</dt>
+                <dd>{details.providerName} <span class="text-muted-foreground">({details.providerId})</span></dd>
+                <dt>{t("settings.section.modelSync.modelName")}</dt>
+                <dd>{details.modelName}</dd>
+                <dt>{t("settings.section.modelSync.modelId")}</dt>
+                <dd><code>{details.modelId}</code></dd>
+                <dt>{t("settings.section.modelSync.status")}</dt>
+                <dd><StatusIcon status={details.status} errorDetails={details.errorDetails} /> <span class="text-muted-foreground">({statusLabel(statusKind(details))})</span></dd>
+                <dt>{t("settings.section.modelSync.lastTested")}</dt>
+                <dd>
+                  {details.lastTested !== null && details.lastTested > 0
+                    ? new Date(details.lastTested).toLocaleString()
+                    : t("settings.section.modelSync.lastTested.never")}
+                </dd>
+              </dl>
+
+              <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.testRequest")}</h5>
+              <pre class="model-sync-details-pre">{testRequestJson(details)}</pre>
+
+              {details.errorDetails ? (
+                <>
+                  <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.result")}</h5>
+                  <pre class="model-sync-details-pre model-sync-details-error">{details.errorDetails}</pre>
+
+                  <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.recommendations")}</h5>
+                  <ul class="model-sync-details-list">
+                    <For each={recommendationsFor(details)}>
+                      {(rec) => (
+                        <li>
+                          {renderRecommendation(rec, t)}
+                        </li>
+                      )}
+                    </For>
+                  </ul>
+                </>
+              ) : (
+                details.status === "available" ? (
+                  <>
+                    <h5 class="model-sync-details-heading">{t("settings.section.modelSync.details.result")}</h5>
+                    <p class="text-sm" style={{ color: "var(--text-secondary)" }}>
+                      {t("settings.section.modelSync.details.resultAvailable")}
+                    </p>
+                  </>
+                ) : (
+                  <p class="text-sm text-muted-foreground">{t("settings.section.modelSync.details.noResult")}</p>
+                )
+              )}
+            </div>
+          </div>
+        </div>
+        )
+      })()}
     </div>
   )
 }

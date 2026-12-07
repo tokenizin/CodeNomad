@@ -1,0 +1,11 @@
+=== T8 typecheck (server) — npm run typecheck --workspace @neuralnomads/codenomad ===
+
+> @neuralnomads/codenomad@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+
+=== T8 typecheck (UI) — npm run typecheck --workspace @codenomad/ui ===
+
+> @codenomad/ui@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+

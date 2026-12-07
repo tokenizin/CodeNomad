@@ -10,6 +10,7 @@ import {
   catalogAgents,
   catalogCommands,
   catalogProvider,
+  openCodeModelForSession,
   RUST_DEFAULT_AGENT,
   RUST_PROVIDER_ID,
   toOpencodePart,
@@ -184,6 +185,76 @@ test("Claude Code (Rust) agents don't inherit the last-clicked model", () => {
   assert.equal(usesRecentModels([{ id: "claude-code-rust" }]), false)
   assert.equal(usesRecentModels([{ id: "openrouter" }, { id: "ollama" }]), true)
   assert.equal(usesRecentModels([]), true)
+})
+
+// ---------------------------------------------------------------- openCodeModelForSession (engine boundary)
+
+describe("openCodeModelForSession — engine boundary helper", () => {
+  const rustModel = { providerId: RUST_PROVIDER_ID, modelId: "qwen4-max:latest" }
+
+  test("engine on: rust model passes through unchanged (AC-1, AC-3)", () => {
+    const result = openCodeModelForSession(
+      rustModel,
+      [{ id: RUST_PROVIDER_ID }, { id: "ollama" }],
+      [{ id: "qwen4-max:latest", detailsFrom: "ollama" }],
+    )
+    assert.deepEqual(result, { providerId: RUST_PROVIDER_ID, modelId: "qwen4-max:latest" })
+  })
+
+  test("engine off + Ollama-backed: maps to the backing provider (AC-1, AC-4)", () => {
+    const result = openCodeModelForSession(
+      rustModel,
+      [{ id: "ollama" }],
+      [{ id: "qwen4-max:latest", detailsFrom: "ollama" }],
+    )
+    assert.deepEqual(result, { providerId: "ollama", modelId: "qwen4-max:latest" })
+  })
+
+  test("engine off + unknown backing (no detailsFrom): drops (AC-1, AC-4)", () => {
+    const result = openCodeModelForSession(
+      rustModel,
+      [{ id: "ollama" }],
+      [{ id: "qwen4-max:latest" }],
+    )
+    assert.equal(result, undefined)
+  })
+
+  test("stale persisted session (model not in catalog): drops, never re-seeds (AC-1, AC-5)", () => {
+    const result = openCodeModelForSession(
+      rustModel,
+      [{ id: "ollama" }],
+      [],
+    )
+    assert.equal(result, undefined)
+  })
+
+  test("backing provider absent from instanceProviders: drops (AC-1, AC-4)", () => {
+    const result = openCodeModelForSession(
+      rustModel,
+      [{ id: "openrouter" }],
+      [{ id: "qwen4-max:latest", detailsFrom: "ollama" }],
+    )
+    assert.equal(result, undefined)
+  })
+
+  test("non-rust model passes through unchanged regardless of engine state", () => {
+    const ollamaModel = { providerId: "ollama", modelId: "qwen3:8b" }
+    // Engine off
+    assert.deepEqual(
+      openCodeModelForSession(ollamaModel, [{ id: "ollama" }], []),
+      { providerId: "ollama", modelId: "qwen3:8b" },
+    )
+    // Engine on
+    assert.deepEqual(
+      openCodeModelForSession(ollamaModel, [{ id: RUST_PROVIDER_ID }, { id: "ollama" }], []),
+      { providerId: "ollama", modelId: "qwen3:8b" },
+    )
+  })
+
+  test("undefined or empty model returns undefined", () => {
+    assert.equal(openCodeModelForSession(undefined, [], []), undefined)
+    assert.equal(openCodeModelForSession({ providerId: "", modelId: "" }, [], []), undefined)
+  })
 })
 
 // ---------------------------------------------------------------- delegated tasks (protocol 2)

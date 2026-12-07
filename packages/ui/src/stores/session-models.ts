@@ -5,7 +5,7 @@ import { usesRecentModels } from "../lib/local-engine"
 export const LOCAL_LLM_PROVIDER_ID = "ollama"
 export const DEFAULT_LOCAL_LLM_MODEL = "hermes3:latest"
 
-const DEFAULT_MODEL_OUTPUT_LIMIT = 32_000
+const DEFAULT_MODEL_OUTPUT_LIMIT = 65_536
 
 function isLocalLlmProvider(providerId: string): boolean {
   return providerId === LOCAL_LLM_PROVIDER_ID

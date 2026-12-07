@@ -1,9 +1,27 @@
 import { Combobox } from "@kobalte/core/combobox"
 import { createEffect, createMemo, createSignal, onCleanup } from "solid-js"
-import { providers, fetchProviders } from "../stores/sessions"
+import { providers, fetchProviders, sessions } from "../stores/sessions"
 import { ChevronDown, PlugZap, Star, Cpu, Image, Video, Brain, Music, Cloud, Gift, AlertCircle, AlertTriangle, CheckCircle, Lock, Zap, Eye, Mic, Globe, Info } from "lucide-solid"
-import type { Model, ModelCapabilities, ModelStatus } from "../types/session"
+import type { Model, ModelStatus } from "../types/session"
 import { useI18n } from "../lib/i18n"
+import { CapabilityIcons } from "./model-selector/capability-icons.tsx"
+import { AgentPluginMcpBanner } from "./model-selector/agent-banner.tsx"
+import { parseMcpStatus } from "../lib/model-sync/mcp-status"
+import { getInstanceMetadata } from "../stores/instance-metadata"
+import { loadInstanceMetadata } from "../lib/hooks/use-instance-metadata"
+import { instances } from "../stores/instances"
+import {
+  DISCLOSURE_KEYS,
+  disclosureKey,
+  formatWait,
+  isUnavailableForPicker,
+  remainsHiddenAfterWait,
+  resolveAutoSwitch,
+  sortModelsByContext,
+  sortProviderGroupsByContext,
+  unavailableEntries,
+  unavailableReasonKey,
+} from "../lib/model-sync/picker-options"
 import { getLogger } from "../lib/logger"
 import { uiState, toggleFavoriteModelPreference } from "../stores/preferences"
 import { ProviderManagerModal } from "./provider-auth/provider-manager-modal"
@@ -38,35 +56,10 @@ interface ProviderHeaderOption {
 
 type PickerOption = FlatModel | ProviderHeaderOption
 
-const compareIds = (left: string, right: string) => left.localeCompare(right, undefined, { sensitivity: "base" })
-
 const isProviderHeaderOption = (option: PickerOption): option is ProviderHeaderOption => "type" in option && option.type === "header"
 
-// Capability icon components
-function CapabilityIcons({ capabilities }: { capabilities?: ModelCapabilities }) {
-  if (!capabilities) return null
-  
-  const icons = [
-    { condition: capabilities.tools, icon: Cpu, title: "Tools", color: "text-blue-400" },
-    { condition: capabilities.image, icon: Image, title: "Vision", color: "text-green-400" },
-    { condition: capabilities.video, icon: Video, title: "Video", color: "text-purple-400" },
-    { condition: capabilities.reasoning, icon: Brain, title: "Reasoning", color: "text-orange-400" },
-    { condition: capabilities.audio, icon: Music, title: "Audio", color: "text-pink-400" },
-    { condition: capabilities.cloud, icon: Cloud, title: "Cloud", color: "text-cyan-400" },
-  ].filter((i) => i.condition)
-  
-  if (icons.length === 0) return null
-  
-  return (
-    <div class="flex items-center gap-1 ml-2">
-      {icons.map((item, idx) => (
-        <div class="relative" title={item.title} {...{ key: idx }}>
-          <item.icon class="w-3.5 h-3.5 opacity-70 hover:opacity-100 transition-opacity" style={{ color: item.color }} />
-        </div>
-      ))}
-    </div>
-  )
-}
+// CapabilityIcons + AgentPluginMcpBanner are extracted into ./model-selector/
+// (SCR-2026-12-05-001 T6 — two-tier unknown/false rendering + agent banner).
 
 // Status badge component
 function StatusBadge({ status, errorDetails }: { status?: ModelStatus; errorDetails?: string }) {
@@ -92,9 +85,11 @@ function StatusBadge({ status, errorDetails }: { status?: ModelStatus; errorDeta
   )
 }
 
-// Check if model is selectable (not in error state)
+// The picker gate is availability only (blocking() via the pure helper).
+// Legacy statuses are bridged by isUnavailableForPicker, never read as a
+// second gate. Blocking models never reach the option list at all.
 function isModelSelectable(model: FlatModel): boolean {
-  return !model.status || model.status === "unknown" || model.status === "available" || model.status === "testing"
+  return !isUnavailableForPicker(model)
 }
 
 // Format context window for display
@@ -109,6 +104,22 @@ function formatContextWindow(limit?: { context?: number; input?: number; output?
 export default function ModelSelector(props: ModelSelectorProps) {
   const { t } = useI18n()
   const instanceProviders = () => providers().get(props.instanceId) || []
+
+  // SCR-2026-12-05-001 T6 (AC-7): agent/workspace-scoped banner reads agent
+  // name + plugin/MCP state from the session + instance metadata stores —
+  // never from model state (no model.capabilities, no selected model id).
+  // Re-derives reactively when the metadata store updates; refreshed on
+  // provider fetch (see effects below), not a tight poll (R7).
+  const agentName = createMemo(
+    () => sessions().get(props.instanceId)?.get(props.sessionId)?.agent ?? "",
+  )
+  const bannerPlugins = createMemo(
+    () => getInstanceMetadata(props.instanceId)?.plugins ?? [],
+  )
+  const bannerMcpServers = createMemo(() =>
+    parseMcpStatus(getInstanceMetadata(props.instanceId)?.mcpStatus),
+  )
+
   const [isOpen, setIsOpen] = createSignal(false)
   const [manualAll, setManualAll] = createSignal(false)
   const [explicitFavorites, setExplicitFavorites] = createSignal(false)
@@ -126,6 +137,13 @@ export default function ModelSelector(props: ModelSelectorProps) {
   const [capFilterAudio, setCapFilterAudio] = createSignal(false)
   const [capFilterCloud, setCapFilterCloud] = createSignal(false)
   const [capFilterFree, setCapFilterFree] = createSignal(false)
+  // Countdown clock: a local 30 s tick (SCR §4.2). It never fetches or
+  // un-hides a model — recovery still requires a confirmed sync (AV-AC-7).
+  const [nowMs, setNowMs] = createSignal(Date.now())
+  const [lastTransitionKey, setLastTransitionKey] = createSignal<string | null>(null)
+  const [notice, setNotice] = createSignal<{ key: string; params: Record<string, string> } | null>(null)
+  const countdownTimer = setInterval(() => setNowMs(Date.now()), 30_000)
+  onCleanup(() => clearInterval(countdownTimer))
   let triggerRef!: HTMLButtonElement
   let searchInputRef!: HTMLInputElement
   let listboxRef!: HTMLUListElement
@@ -137,18 +155,35 @@ export default function ModelSelector(props: ModelSelectorProps) {
     if (instanceProviders().length === 0) {
       fetchProviders(props.instanceId).catch((error) => log.error("Failed to fetch providers", error))
     }
+    // T6 (AC-7, R7): refresh agent/workspace metadata (plugins + MCP) on the
+    // same cadence as provider fetch — no tight poll.
+    const instance = instances().get(props.instanceId)
+    if (instance) {
+      loadInstanceMetadata(instance, { force: true }).catch((error) =>
+        log.error("Failed to refresh instance metadata for banner", error),
+      )
+    }
   })
 
   // Re-fetch providers when model sync completes so capability icons appear
   const handleSyncComplete = () => {
     setTimeout(() => {
       fetchProviders(props.instanceId).catch((error) => log.error("Failed to re-fetch providers after sync", error))
+      const instance = instances().get(props.instanceId)
+      if (instance) {
+        loadInstanceMetadata(instance, { force: true }).catch((error) =>
+          log.error("Failed to refresh instance metadata after sync", error),
+        )
+      }
     }, 500)
   }
   window.addEventListener("model-sync-complete", handleSyncComplete)
   onCleanup(() => window.removeEventListener("model-sync-complete", handleSyncComplete))
 
-  const allModels = createMemo<FlatModel[]>(() =>
+  // Full list is kept only for the trigger label, the disclosure and the
+  // auto-switch check. Unavailable models never enter allModels(), so they
+  // are absent from rendered, searchable, selectable and favorite options.
+  const rawModels = createMemo<FlatModel[]>(() =>
     instanceProviders().flatMap((p) =>
       p.models.map((m) => ({
         ...m,
@@ -159,15 +194,17 @@ export default function ModelSelector(props: ModelSelectorProps) {
     ),
   )
 
-  const sortedModels = createMemo<FlatModel[]>(() =>
-    [...allModels()].sort((left, right) => {
-      const providerComparison = compareIds(left.providerId, right.providerId)
-      if (providerComparison !== 0) return providerComparison
-      const nameComparison = compareIds(left.name, right.name)
-      if (nameComparison !== 0) return nameComparison
-      return compareIds(left.id, right.id)
-    }),
+  // No clock reading here: the option list never changes on a tick, only the
+  // disclosure's wait text does. A sync (not time) is the only recovery event.
+  const allModels = createMemo<FlatModel[]>(() =>
+    rawModels().filter((model) => !remainsHiddenAfterWait(model, 0, false)),
   )
+
+  // D-3: numeric limit.context descending, no-context last, compareIds ties.
+  const sortedModels = createMemo<FlatModel[]>(() => sortModelsByContext(allModels()))
+
+  // Read-only disclosure dataset — deliberately outside the option list.
+  const hiddenModels = createMemo(() => unavailableEntries(rawModels()))
 
   const favoriteKeySet = createMemo(() => {
     const result = new Set<string>()
@@ -179,6 +216,18 @@ export default function ModelSelector(props: ModelSelectorProps) {
     return result
   })
 
+  // Preserve the existing "drop a favorite when it becomes unavailable"
+  // behaviour now that hidden models are no longer rendered as options.
+  createEffect(() => {
+    const favorites = favoriteKeySet()
+    if (favorites.size === 0) return
+    for (const entry of rawModels()) {
+      if (favorites.has(entry.key) && isUnavailableForPicker(entry)) {
+        toggleFavoriteModelPreference({ providerId: entry.providerId, modelId: entry.id })
+      }
+    }
+  })
+
   const favoriteModels = createMemo<FlatModel[]>(() => {
     const keys = favoriteKeySet()
     if (keys.size === 0) return []
@@ -187,8 +236,10 @@ export default function ModelSelector(props: ModelSelectorProps) {
 
   const hasFavorites = createMemo(() => favoriteModels().length > 0)
 
+  // Resolve from the full list so a blocked current model still renders its
+  // name in the trigger (never a silent empty selection).
   const currentModelValue = createMemo(() =>
-    allModels().find((m) => m.providerId === props.currentModel.providerId && m.id === props.currentModel.modelId),
+    rawModels().find((m) => m.providerId === props.currentModel.providerId && m.id === props.currentModel.modelId),
   )
 
   const currentModelIsFavorite = createMemo(() => {
@@ -256,7 +307,8 @@ export default function ModelSelector(props: ModelSelectorProps) {
       }
     }
 
-    return Array.from(groups.values())
+    // D-3: group order follows the largest numeric context of each group.
+    return sortProviderGroupsByContext(Array.from(groups.values()))
   })
 
   const pickerOptions = createMemo<PickerOption[]>(() =>
@@ -274,8 +326,41 @@ export default function ModelSelector(props: ModelSelectorProps) {
 
   const handleChange = async (value: PickerOption | null) => {
     if (!value || isProviderHeaderOption(value)) return
+    setNotice(null)
     await props.onModelChange({ providerId: value.providerId, modelId: value.id })
   }
+
+  const waitTextAt = (availableAt: number | null, at: number) => {
+    const formatted = formatWait(availableAt, at)
+    return formatted.bucket === "unknown" ? t(formatted.key) : t(formatted.key, formatted.params)
+  }
+
+  // Reading nowMs() here makes each disclosure row's wait text reactive to
+  // the 30 s tick without re-fetching or un-hiding anything.
+  const liveWaitText = (availableAt: number | null) => waitTextAt(availableAt, nowMs())
+
+  const noticeText = createMemo(() => {
+    const active = notice()
+    return active ? t(active.key, active.params) : null
+  })
+
+  // D-4/D-8: auto-switch governs the next selection only. lastTransitionKey
+  // makes repeated identical syncs a no-op (one call / one notice node).
+  createEffect(() => {
+    const raw = rawModels()
+    const at = nowMs()
+    if (raw.length === 0) return
+    const decision = resolveAutoSwitch(props.currentModel, raw, at, lastTransitionKey(), waitTextAt)
+    if (decision.kind === "none") return
+    setLastTransitionKey(decision.transitionKey)
+    setNotice(decision.notice)
+    if (decision.kind === "switch") {
+      props.onModelChange(decision.to).catch((error) => {
+        setNotice(null)
+        log.error("Auto-switch to an available model failed", error)
+      })
+    }
+  })
 
   const customFilter = () => true
 
@@ -343,7 +428,7 @@ export default function ModelSelector(props: ModelSelectorProps) {
     }
   }
 
-  const preventListboxPress = (event: PointerEvent | MouseEvent) => {
+  const preventListboxPress = (event: PointerEvent | MouseEvent | KeyboardEvent) => {
     event.preventDefault()
     event.stopImmediatePropagation?.()
     event.stopPropagation()
@@ -514,6 +599,14 @@ export default function ModelSelector(props: ModelSelectorProps) {
 
         <Combobox.Portal>
           <Combobox.Content class="selector-popover">
+            {/* T6 (AC-7): agent/workspace-scoped banner — reads agent + plugin
+                + MCP state, never model state. Informational only (R7). */}
+            <AgentPluginMcpBanner
+              agentName={agentName()}
+              plugins={bannerPlugins()}
+              mcpServers={bannerMcpServers()}
+              onSuppressClose={preventListboxPress}
+            />
             <div class="selector-search-container">
               <div class="selector-input-group">
                 <Combobox.Input
@@ -614,6 +707,35 @@ export default function ModelSelector(props: ModelSelectorProps) {
               </button>
             </div>
             <Combobox.Listbox ref={listboxRef} class="selector-listbox" />
+            {/* Read-only, collapsed and outside the listbox: never searched,
+                never favoriteable, never keyboard-selectable, never counted. */}
+            {hiddenModels().length > 0 && (
+              <details class="selector-unavailable-disclosure">
+                <summary class="selector-unavailable-summary">
+                  {t(disclosureKey(hiddenModels().length), { count: hiddenModels().length })}
+                </summary>
+                <ul class="selector-unavailable-list">
+                  {hiddenModels().map((entry) => {
+                    const reasonKey = unavailableReasonKey(entry.reason)
+                    return (
+                      <li class="selector-unavailable-row" data-key={entry.key}>
+                        <span class="selector-unavailable-label">
+                          {t(DISCLOSURE_KEYS.row, { model: entry.name, wait: liveWaitText(entry.availableAt) })}
+                        </span>
+                        <span class="selector-unavailable-meta">
+                          {reasonKey && <span class="selector-unavailable-reason">{t(reasonKey)}</span>}
+                          {entry.remainingCredits === 0 && (
+                            <span class="selector-unavailable-credits">
+                              {t(DISCLOSURE_KEYS.creditsRemaining, { amount: 0 })}
+                            </span>
+                          )}
+                        </span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </details>
+            )}
             <div class="selector-footer">
               <button
                 type="button"
@@ -660,6 +782,12 @@ export default function ModelSelector(props: ModelSelectorProps) {
           </Combobox.Content>
         </Combobox.Portal>
       </Combobox>
+      {noticeText() && (
+        <div class="selector-availability-notice" role="status" aria-live="polite">
+          <AlertCircle class="w-3.5 h-3.5" />
+          <span>{noticeText()}</span>
+        </div>
+      )}
       <ProviderManagerModal instanceId={props.instanceId} open={providersModalOpen()} onOpenChange={setProvidersModalOpen} />
     </div>
   )

@@ -1,0 +1,69 @@
+=== UI capabilities.test.ts (T1/T3) ===
+(node:16539) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ mergeCapabilities (T1 — TECH_NOTES §1.2 merge rule)
+  ✔ I-1: engine-only is preserved when cache is absent (0.971542ms)
+  ✔ I-1: engine-only is preserved when cache is empty/has no known flags (0.0825ms)
+  ✔ cache-only (engine silent) yields the cache flags (0.070792ms)
+  ✔ I-4: cache never downgrades an engine toolcall:true to false (0.061542ms)
+  ✔ I-4: cache never contradicts an engine false either (engine primary) (0.063ms)
+  ✔ I-4: cache refines a flag the engine left unset (cloud) (0.045208ms)
+  ✔ I-3: both silent on every flag → undefined (the unknown sentinel) (0.06575ms)
+  ✔ I-3: engine explicit false is distinct from undefined (0.049625ms)
+  ✔ §1.3: any flag set yields a full object with unspoken flags defaulted to false (0.060667ms)
+✔ mergeCapabilities (T1 — TECH_NOTES §1.2 merge rule) (2.120042ms)
+▶ engineCapabilitiesFromSdk
+  ✔ maps toolcall→tools, reasoning→reasoning, input modalities, attachment fallback (0.116208ms)
+  ✔ uses input.image over attachment when both present (0.050333ms)
+  ✔ falls back to attachment when input.image is absent (0.049584ms)
+  ✔ returns undefined for undefined input (0.058792ms)
+✔ engineCapabilitiesFromSdk (0.380375ms)
+▶ cacheCapabilitiesFromRecord
+  ✔ picks only the known flags and ignores unknown keys (0.066292ms)
+  ✔ returns undefined when the record is absent (0.028375ms)
+  ✔ returns undefined when the record has no known flags (0.125125ms)
+✔ cacheCapabilitiesFromRecord (0.844125ms)
+▶ T3 wired merge (engine-primary composition used by fetchProviders)
+  ✔ AC-1: opencode model, engine toolcall:true, no cache entry → capabilities.tools === true (0.091166ms)
+  ✔ AC-2: missing cache does not erase engine toolcall/reasoning/attachment (0.032792ms)
+  ✔ cache presence does not downgrade engine toolcall:true (I-2/I-4) (0.037083ms)
+✔ T3 wired merge (engine-primary composition used by fetchProviders) (0.2065ms)
+▶ AC-5 — strict typing (no `as any` / `as unknown as ModelCapabilities` casts)
+  ✔ capabilities.ts source contains no `as any` capability escape hatches (0.35675ms)
+✔ AC-5 — strict typing (no `as any` / `as unknown as ModelCapabilities` casts) (0.388292ms)
+ℹ tests 20
+ℹ suites 5
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 126.338125
+
+=== UI model-sync full suite (*.test.ts) ===
+  ✔ does nothing when the current model is still selectable (0.025125ms)
+  ✔ keeps the selection and shows noAvailable when nothing is selectable (AV-AC-17) (0.046792ms)
+  ✔ re-evaluates after noAvailable when a model recovers on the next sync (AV-AC-17) (0.080208ms)
+✔ resolveAutoSwitch (T8 — D-4/D-8, AV-AC-16/17/18) (0.561041ms)
+ℹ tests 85
+ℹ suites 25
+ℹ pass 85
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 132.561542
+
+=== Server model-sync tests (catalog + additional-providers + ollama + service) ===
+✔ T4 — additive config marker + D-6 parser gate/fallback (7.833083ms)
+▶ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5)
+  ✔ includes availability on the flat modelMap alongside the legacy status (11.119708ms)
+✔ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5) (11.190209ms)
+ℹ tests 75
+ℹ suites 21
+ℹ pass 75
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 191.107959

@@ -232,7 +232,7 @@ export class WorkspaceManager {
     return browser.list(relativePath)
   }
 
-  async create(folder: string, name?: string): Promise<WorkspaceDescriptor> {
+  async create(folder: string, name?: string, options?: { reuseId?: string }): Promise<WorkspaceDescriptor> {
     const workspacePath = path.isAbsolute(folder) ? folder : path.resolve(this.options.rootDir, folder)
     await this.collapseDuplicateWorkspaces(workspacePath)
 
@@ -256,7 +256,9 @@ export class WorkspaceManager {
       }
     }
 
-    const id = reuseId ?? `${Date.now().toString(36)}`
+    // SCR-2026-12-05-001 (T4): an explicit reuseId (from `restart`) preserves the
+    // workspace id across a stop→relaunch so the UI's instance id stays valid.
+    const id = options?.reuseId ?? reuseId ?? `${Date.now().toString(36)}`
     const binary = this.options.binaryResolver.resolveDefault()
     const resolvedBinaryPath = this.resolveBinaryPath(binary.path)
     clearWorkspaceSearchCache(workspacePath)
@@ -378,6 +380,26 @@ export class WorkspaceManager {
       this.options.eventBus.publish({ type: "workspace.stopped", workspaceId: id })
     }
     return workspace
+  }
+
+  /**
+   * Stop the workspace's engine process and relaunch it with the same id,
+   * folder, and name. Used by `POST /api/model-sync/persist-and-reload`
+   * (SCR-2026-12-05-001 T4) so a persisted config change takes effect: OpenCode
+   * does not hot-reload `opencode.json`, so a restart is the reliable lever.
+   *
+   * Returns `undefined` when the workspace does not exist. The relaunch reuses
+   * `create()` with `reuseId` so the UI's instance id stays valid across the
+   * restart.
+   */
+  async restart(id: string): Promise<WorkspaceDescriptor | undefined> {
+    const workspace = this.workspaces.get(id)
+    if (!workspace) return undefined
+    const folder = workspace.path
+    const name = workspace.name
+    this.options.logger.info({ workspaceId: id, folder }, "Restarting workspace (persist-and-reload)")
+    await this.delete(id)
+    return this.create(folder, name, { reuseId: id })
   }
 
   async shutdown() {

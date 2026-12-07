@@ -1,0 +1,13 @@
+=== typecheck @neuralnomads/codenomad (server) ===
+
+> @neuralnomads/codenomad@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+exit: 0
+
+=== typecheck @codenomad/ui ===
+
+> @codenomad/ui@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+exit: 0

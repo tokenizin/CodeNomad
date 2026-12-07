@@ -1,0 +1,12 @@
+
+> codenomad-workspace@0.18.0 typecheck
+> npm run typecheck --workspace @codenomad/ui && npm run typecheck --workspace @neuralnomads/codenomad-electron-app
+
+
+> @codenomad/ui@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+
+> @neuralnomads/codenomad-electron-app@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+

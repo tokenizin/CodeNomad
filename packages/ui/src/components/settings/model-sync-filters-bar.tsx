@@ -1,8 +1,11 @@
 import { createMemo, createSignal, For, onCleanup, onMount, type Component } from "solid-js"
 
 import { useI18n } from "../../lib/i18n"
-import { CAPABILITY_KEYS, type CapabilityKey, type ModelSyncFilter, type SyncedModelRow } from "../../lib/model-sync/filter-models"
+import { CAPABILITY_KEYS, statusKind, type CapabilityKey, type ModelSyncFilter, type SyncedModelRow } from "../../lib/model-sync/filter-models"
 import { CAPABILITY_META } from "./model-sync-capabilities"
+
+// Display-status vocabulary for the "status" filter suggestions, in table order.
+const STATUS_ORDER = ["available", "key", "insufficient_funds", "error", "timeout", "other", "unknown"]
 
 // i18n keys for the filter selector labels (values live in all 10 locale files).
 const FILTER_LABEL_KEYS: Record<ModelSyncFilter, string> = {
@@ -12,6 +15,7 @@ const FILTER_LABEL_KEYS: Record<ModelSyncFilter, string> = {
   model: "settings.section.modelSync.filter.model",
   id: "settings.section.modelSync.filter.id",
   category: "settings.section.modelSync.filter.category",
+  status: "settings.section.modelSync.filter.status",
 }
 
 export interface ModelSyncFiltersBarProps {
@@ -71,6 +75,10 @@ export const ModelSyncFiltersBar: Component<ModelSyncFiltersBarProps> = (props) 
         return dedupe(rows.map((r) => r.modelId))
       case "category":
         return dedupe(rows.map((r) => r.type))
+      case "status":
+        // Suggest the display-status vocabulary actually present in the rows,
+        // ordered so available/needs-key/out-of-credit come first.
+        return STATUS_ORDER.filter((kind) => rows.some((r) => statusKind(r) === kind))
       default:
         return dedupe(rows.flatMap((r) => [r.providerName, r.modelName, r.modelId, r.type]))
     }
@@ -211,6 +219,7 @@ export const ModelSyncFiltersBar: Component<ModelSyncFiltersBarProps> = (props) 
             <option value="model">{t("settings.section.modelSync.filter.model")}</option>
             <option value="id">{t("settings.section.modelSync.filter.id")}</option>
             <option value="category">{t("settings.section.modelSync.filter.category")}</option>
+            <option value="status">{t("settings.section.modelSync.filter.status")}</option>
           </select>
         {props.filter === "provider" && (
             <select

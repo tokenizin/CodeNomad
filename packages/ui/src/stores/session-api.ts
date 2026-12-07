@@ -3,10 +3,17 @@ import {
   isSelectablePrimaryAgent,
   mapSdkSessionRetry,
   mapSdkSessionStatus,
+  type ModelAvailability,
   type Session,
   type SessionStatus,
 } from "../types/session"
 import type { Message } from "../types/message"
+import { availabilityFromCachedModel } from "../lib/model-sync/availability"
+import {
+  cacheCapabilitiesFromRecord,
+  engineCapabilitiesFromSdk,
+  mergeCapabilities,
+} from "../lib/model-sync/capabilities"
 import type { Session as SDKSession, SessionListResponse } from "@opencode-ai/sdk/v2/client"
 
 import { instances } from "./instances"
@@ -79,7 +86,9 @@ import {
   type LocalSessionRecord,
   type LocalWorkflowView,
   workflowSessionRecord,
+  openCodeModelForSession,
   type RustCatalog,
+  type RustCatalogModel,
 } from "../lib/local-engine"
 import { setCommands } from "./commands"
 
@@ -356,6 +365,11 @@ function localEngineEnabled(): boolean {
 /** The last catalog loaded for this workspace, if any. */
 function getRustCatalog(instanceId: string): RustCatalog | undefined {
   return rustCatalogs.get(instanceId)
+}
+
+/** Raw Rust catalog models (with `detailsFrom`) for the engine-boundary helper. */
+function getRustCatalogModels(instanceId: string): RustCatalogModel[] {
+  return rustCatalogs.get(instanceId)?.models ?? []
 }
 
 /** Fills agents, models and slash commands from Claude Code (Rust). */
@@ -716,9 +730,14 @@ async function createSession(instanceId: string, agent?: string): Promise<Sessio
       createBody.agent = selectedAgent
     }
     if (isModelValid(instanceId, defaultModel)) {
-      createBody.model = {
-        providerID: defaultModel.providerId,
-        id: defaultModel.modelId,
+      // Resolve through the engine-boundary helper so a stale rust model never
+      // reaches the OpenCode session.create payload. Keep {providerID, id} shape.
+      const resolved = openCodeModelForSession(defaultModel, providers().get(instanceId) || [], getRustCatalogModels(instanceId))
+      if (resolved) {
+        createBody.model = {
+          providerID: resolved.providerId,
+          id: resolved.modelId,
+        }
       }
     }
 
@@ -1072,15 +1091,24 @@ async function fetchProviders(instanceId: string): Promise<void> {
     return
   }
 
-  const rootClient = getRootClient(instanceId)
-
   try {
-    log.info(`[HTTP] GET /config.providers for instance ${instanceId}`)
-    const response = await rootClient.config.providers()
-    if (!response.data) return
+    // SCR-2026-12-05-001 (T5): fetch providers through the CodeNomad redacting
+    // wrapper (`GET /api/local-engine/providers`) instead of the raw engine SDK
+    // route, so the live `opencode` API key never reaches the browser for
+    // non-owner callers. Owners receive raw values; the wrapper preserves key
+    // presence (`hasKey`) so the UI can still show "configured".
+    log.info(`[HTTP] GET /api/local-engine/providers for instance ${instanceId}`)
+    const response = await serverApi.fetchEngineProviders(instanceId)
+    if (!response.providers) return
 
     // Fetch cached model sync results (capabilities, status) in parallel
-    let syncModelMap: Record<string, { capabilities: Record<string, boolean>; status: string; errorDetails?: string; lastTested: number }> = {}
+    let syncModelMap: Record<string, {
+      capabilities: Record<string, boolean>
+      status: string
+      errorDetails?: string
+      lastTested: number
+      availability?: ModelAvailability
+    }> = {}
     try {
       const syncResp = await fetch("/api/model-sync/cached")
       if (syncResp.ok) {
@@ -1091,10 +1119,10 @@ async function fetchProviders(instanceId: string): Promise<void> {
       // Non-fatal — sync data is optional enhancement
     }
 
-    const providerList = response.data.providers.map((provider) => ({
+    const providerList = response.providers.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      defaultModelId: response.data?.default?.[provider.id],
+      defaultModelId: response.default?.[provider.id],
       models: Object.entries(provider.models).map(([id, model]) => {
         const syncKey = `${provider.id}/${id}`
         const syncEntry = syncModelMap[syncKey]
@@ -1105,11 +1133,19 @@ async function fetchProviders(instanceId: string): Promise<void> {
           limit: model.limit,
           cost: model.cost,
           variantKeys: Object.keys(model.variants ?? {}),
-          // Merge capabilities and status from model sync cache
-          capabilities: syncEntry?.capabilities as any,
+          // SCR-2026-12-05-001: engine `/config/providers` `model.capabilities`
+          // is the PRIMARY capability source; the model-sync cache is ADDITIVE
+          // (refines flags the engine left unset, never downgrades engine true).
+          // A missing cache entry MUST NOT erase engine capabilities (I-1).
+          capabilities: mergeCapabilities(
+            engineCapabilitiesFromSdk(model.capabilities),
+            cacheCapabilitiesFromRecord(syncEntry?.capabilities),
+          ),
           status: syncEntry?.status as any,
           lastTested: syncEntry?.lastTested,
           errorDetails: syncEntry?.errorDetails,
+          // T6: carry the cache's availability record unchanged into Model.
+          availability: availabilityFromCachedModel(syncEntry),
         }
       }),
     }))
@@ -1304,6 +1340,16 @@ async function loadMessages(
       modelID = defaultModel.modelId
     }
 
+    // Resolve the re-seeded model through the engine-boundary helper so a stale
+    // claude-code-rust/* selection from history cannot re-seed after an engine
+    // toggle. Fall back to the existing session model when the helper drops it.
+    const historyModel = providerID && modelID ? { providerId: providerID, modelId: modelID } : undefined
+    const resolvedHistoryModel = openCodeModelForSession(
+      historyModel,
+      providers().get(instanceId) || [],
+      getRustCatalogModels(instanceId),
+    )
+
     setSessions((prev) => {
       const next = new Map(prev)
       const nextInstanceSessions = next.get(instanceId)
@@ -1319,7 +1365,7 @@ async function loadMessages(
       const updatedSession = {
         ...existingSession,
         agent: agentName || existingSession.agent,
-        model: providerID && modelID ? { providerId: providerID, modelId: modelID } : existingSession.model,
+        model: resolvedHistoryModel ?? existingSession.model,
       }
 
       nextInstanceSessions.set(sessionId, updatedSession)
@@ -1390,6 +1436,7 @@ export {
   fetchSessions,
   fetchLocalSessions,
   getRustCatalog,
+  getRustCatalogModels,
   hydrateLocalEngine,
   loadRustCatalog,
   loadMoreSessions,

@@ -129,6 +129,16 @@ export const DEFAULT_SIDECARS: Array<Omit<SideCar, "status">> = [
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   },
+  {
+    id: "matriza",
+    kind: "port",
+    name: "Matriza (Local Kiri)",
+    port: 9934,
+    insecure: false,
+    prefixMode: "strip",
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  },
 // END GENERATED — sidecar-registry
 ]
 // END GENERATED — sidecar-registry

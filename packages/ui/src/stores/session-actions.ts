@@ -2,7 +2,7 @@ import { preparePromptDisplayText } from "../lib/prompt-display-metadata"
 import { instances } from "./instances"
 import { getRootClient } from "./opencode-client"
 import { syncLocalTaskSessions } from "./local-task-sessions"
-import { registerLocalWorkflows } from "./session-api"
+import { registerLocalWorkflows, getRustCatalogModels } from "./session-api"
 // Registers how a run this tab did not start is followed live (a workflow's notification turn, a runner, a run from before a reload).
 import "./local-run-attach"
 import { getOpenCodeWorkspaceIdForSession } from "./opencode-workspaces"
@@ -30,6 +30,7 @@ import {
   isLocalSessionId,
   localEngineRuns,
   localRunKey,
+  openCodeModelForSession,
   RUST_DEFAULT_AGENT,
   RUST_PROVIDER_ID,
   toOpencodePart,
@@ -460,18 +461,29 @@ async function sendMessage(
 
   const client = getRootClient(instanceId)
 
+  // Resolve the session model through the engine-boundary helper so a stale
+  // claude-code-rust/* selection never reaches the OpenCode promptAsync
+  // payload. Variant is sent only on exact pass-through (unmapped model).
+  const resolvedModel = openCodeModelForSession(
+    session.model,
+    providers().get(instanceId) || [],
+    getRustCatalogModels(instanceId),
+  )
+  const isPassThrough =
+    !!resolvedModel &&
+    resolvedModel.providerId === session.model.providerId &&
+    resolvedModel.modelId === session.model.modelId
+
   const requestBody = {
     parts: requestParts,
     ...(session.agent && { agent: session.agent }),
-    ...(session.model.providerId &&
-      session.model.modelId && {
-        model: {
-          providerID: session.model.providerId,
-          modelID: session.model.modelId,
-        },
-      }),
-    ...(session.model.providerId &&
-      session.model.modelId &&
+    ...(resolvedModel && {
+      model: {
+        providerID: resolvedModel.providerId,
+        modelID: resolvedModel.modelId,
+      },
+    }),
+    ...(isPassThrough &&
       (() => {
         const variant = getThinkingVariantToSend(instanceId, session.model)
         return variant ? { variant } : {}
@@ -541,10 +553,22 @@ async function executeCustomCommand(
     body.agent = session.agent
   }
 
-  if (session.model.providerId && session.model.modelId) {
-    body.model = `${session.model.providerId}/${session.model.modelId}`
-    const variant = getThinkingVariantToSend(instanceId, session.model)
-    if (variant) body.variant = variant
+  // Resolve through the engine-boundary helper so claude-code-rust/* never
+  // reaches the OpenCode session.command payload. Variant is sent only on
+  // exact pass-through (unmapped model).
+  const resolvedModel = openCodeModelForSession(
+    session.model,
+    providers().get(instanceId) || [],
+    getRustCatalogModels(instanceId),
+  )
+  if (resolvedModel) {
+    body.model = `${resolvedModel.providerId}/${resolvedModel.modelId}`
+    const isPassThrough =
+      resolvedModel.providerId === session.model.providerId && resolvedModel.modelId === session.model.modelId
+    if (isPassThrough) {
+      const variant = getThinkingVariantToSend(instanceId, session.model)
+      if (variant) body.variant = variant
+    }
   }
 
   await requestData(

@@ -1,0 +1,48 @@
+=== T7 AC-11 live tool-calling probe (v2 — message-part detection) ===
+Engine: http://127.0.0.1:4096 (workspace mx9jd1mg)
+Agent: general (permissive; all built-in tools incl. read/grep; no dependencies param)
+Auth: Basic (credentials from env, redacted)
+
+[1] GET /config/providers — pick reported listed model candidates
+opencode models total: 83; toolcall:true + Ctx>=1.0M: 51; free-tier among them: 5
+provider hasKey: true (key redacted)
+Try order (free-tier, opencode, toolcall:true, Ctx>=1.0M): (Ctx 1048576), (Ctx 1048576), (Ctx 1048576), (Ctx 1048576), (Ctx 4194304)
+
+[attempt] reported listed model (provider opencode, Ctx ~1.048576M, free-tier)
+  prompt_async HTTP 204 (single minimal prompt, ~30 tokens)
+  SSE: idle=false toolSSEevents=0 elapsed=70.0s
+  messages: toolParts=0
+  assistant final text (redacted, first 160): <hindsight_knowledge>
+This repository has a Hindsight memory + knowledge base (curated, continuously-updated pages plus the raw memory behind them). The tools b
+  (no tool-call yet / not idle; trying next candidate)
+
+[attempt] reported listed model (provider opencode, Ctx ~1.048576M, free-tier)
+  prompt_async HTTP 204 (single minimal prompt, ~30 tokens)
+  SSE: idle=false toolSSEevents=0 elapsed=70.0s
+  messages: toolParts=0
+  assistant final text (redacted, first 160): <hindsight_knowledge>
+This repository has a Hindsight memory + knowledge base (curated, continuously-updated pages plus the raw memory behind them). The tools b
+  (no tool-call yet / not idle; trying next candidate)
+
+[attempt] reported listed model (provider opencode, Ctx ~1.048576M, free-tier)
+  prompt_async HTTP 204 (single minimal prompt, ~30 tokens)
+  SSE: idle=true toolSSEevents=0 elapsed=70.0s err="Upstream request failed: Model is unavailable."
+  messages: toolParts=1
+    ToolPart: tool=read state.status=completed output[0:120]=<path>/Users/alexshapiro/starworld/TokenizinAgency/package.json</path>
+<type>file</type>
+<content>
+1: {
+2:   "name": "vi
+  assistant final text (redacted, first 160): <hindsight_knowledge>
+This repository has a Hindsight memory + knowledge base (curated, continuously-updated pages plus the raw memory behind them). The tools b
+
+[assertion] AC-11
+  reported listed model: provider opencode, Ctx ~1.048576M, tier free-tier, toolcall:true (engine-confirmed)
+  permissive agent: general (all built-in tools; read/grep allowed; no dependencies param)
+  hasToolCallPart (>=1 ToolPart type=tool): true
+  hasToolResult (ToolPart state.status=completed with output): true
+  tool(s) invoked: read
+
+AC-11 RESULT: PASS
+
+[evidence] writing logs/t7-ac11-probe.log (this output, redacted)

@@ -21,11 +21,12 @@ OLLAMA_URL="http://127.0.0.1:11434"
 
 usage() {
   cat <<EOF
-Usage: sudo $0 --user <macos-user> [--port 9990] [--hostname <user>.codenomad.tokenizin.com] [--source <repo>]
+Usage: sudo $0 --user <macos-user> [--port 9990] [--hostname codenomad-<user>.tokenizin.com] [--source <repo>]
 
   --user      Existing macOS account that will own the instance (required)
   --port      Loopback HTTP port for this instance (default 9990; must be unused)
-  --hostname  Public hostname routed through the tunnel (default <user>.codenomad.tokenizin.com)
+  --hostname  Public hostname routed through the tunnel (default codenomad-<user>.tokenizin.com; keep it one level
+              under tokenizin.com so Cloudflare Universal SSL covers it)
   --source    CodeNomad checkout to copy from (default: this repository)
 EOF
 }
@@ -47,7 +48,7 @@ done
 id "$TARGET_USER" >/dev/null 2>&1 || { echo "macOS user '$TARGET_USER' does not exist." >&2; exit 1; }
 [[ "$PORT" =~ ^[0-9]+$ ]] || { echo "--port must be a number." >&2; exit 1; }
 
-PUBLIC_HOST="${HOSTNAME_OVERRIDE:-${TARGET_USER}.codenomad.tokenizin.com}"
+PUBLIC_HOST="${HOSTNAME_OVERRIDE:-codenomad-${TARGET_USER}.tokenizin.com}"
 TARGET_HOME="$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory | awk '{print $2}')"
 TARGET_GROUP="$(id -gn "$TARGET_USER")"
 INSTALL_DIR="$TARGET_HOME/CodeNomad"
@@ -71,7 +72,7 @@ if [[ -z "$NODE_BIN" || "$NODE_BIN" == /Users/* ]]; then
   exit 1
 fi
 NODE_DIR="$(dirname "$NODE_BIN")"
-USER_PATH="$TARGET_HOME/.opencode/bin:$TARGET_HOME/.local/bin:$TARGET_HOME/.bun/bin:$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+USER_PATH="$TARGET_HOME/.opencode/bin:$TARGET_HOME/.local/bin:$TARGET_HOME/.bun/bin:$TARGET_HOME/.cargo/bin:$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 && ! launchctl print "system/$LABEL" >/dev/null 2>&1; then
   echo "Port $PORT is already in use by another process; pick another with --port." >&2
@@ -83,16 +84,87 @@ chmod 700 "$TARGET_HOME"
 
 echo "==> Copying CodeNomad from $SOURCE_REPO to $INSTALL_DIR"
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" "$WORKSPACE_ROOT" "$LOG_DIR"
-# Copy tracked source only: no node_modules, build output, local .env files or the admin's tasks/evidence.
-rsync -a --delete \
-  --exclude node_modules --exclude dist --exclude .env --exclude '.env.*' \
-  --exclude tasks --exclude evidences --exclude temp --exclude .nomadworks \
-  "$SOURCE_REPO"/ "$INSTALL_DIR"/
+# Same copy as every later build-restart (source, vendored node_modules, built UI/plugin); this script then
+# installs dependencies, builds and installs the launchd job itself.
+bash "$SOURCE_REPO/scripts/multi-user/sync-codenomad-user.sh" --user "$TARGET_USER" --source "$SOURCE_REPO" --mode root --no-install --no-restart
 chown -R "$TARGET_USER:$TARGET_GROUP" "$INSTALL_DIR" "$TARGET_HOME/.config" "$WORKSPACE_ROOT" "$LOG_DIR"
 chmod 700 "$CONFIG_DIR"
 
 echo "==> Installing dependencies and building (as $TARGET_USER)"
 as_user bash -c "cd '$INSTALL_DIR' && npm ci && npm run build --prefix packages/server"
+
+# Run the server from source via tsx. packages/server/tsconfig.json sets rootDir to "../../../..", so the
+# compiled output lands under a path-dependent folder (e.g. dist/stas/CodeNomad/...) that cannot find
+# dist/server/routes/auth-pages or packages/server/public. The source entry finds both; the build above
+# is still needed because it puts the UI bundle into packages/server/public.
+TSX_CLI="$INSTALL_DIR/node_modules/tsx/dist/cli.mjs"
+SERVER_ENTRY="$INSTALL_DIR/packages/server/src/index.ts"
+for required in "$TSX_CLI" "$SERVER_ENTRY" "$INSTALL_DIR/packages/server/public/index.html"; do
+  [[ -f "$required" ]] || { echo "Missing $required after the build; aborting before installing the launchd job." >&2; exit 1; }
+done
+
+echo "==> Migrating the admin's OpenCode setup to $TARGET_USER (models, agents, subagents, plugins, MCP, tools)"
+# OpenCode only reads the open workspace's .opencode/ and ~/.config/opencode/, so without this the model and
+# agent pickers are empty. Runs as root because the admin's configs and agent prompts live in the admin's home.
+OPENCODE_DIR="$TARGET_HOME/.config/opencode"
+ADMIN_USER="${SUDO_USER:-}"
+ADMIN_HOME=""
+[[ -n "$ADMIN_USER" && "$ADMIN_USER" != "root" ]] && ADMIN_HOME="$(dscl . -read "/Users/$ADMIN_USER" NFSHomeDirectory | awk '{print $2}')"
+if [[ -z "$ADMIN_HOME" || ! -d "$ADMIN_HOME" ]]; then
+  echo "WARNING: could not tell whose OpenCode setup to copy (run this script with sudo from the admin account); skipping." >&2
+else
+  migrate_opencode="y"
+  if [[ -f "$OPENCODE_DIR/opencode.json" || -f "$OPENCODE_DIR/opencode.jsonc" ]]; then
+    read -r -p "$OPENCODE_DIR already has a config. Replace it with $ADMIN_USER's setup (old one kept as .bak)? [y/N] " migrate_opencode
+  fi
+  if [[ "$migrate_opencode" =~ ^[Yy]$ ]]; then
+    for existing in "$OPENCODE_DIR/opencode.json" "$OPENCODE_DIR/opencode.jsonc"; do
+      [[ -f "$existing" ]] && mv "$existing" "$existing.bak"
+    done
+    read -r -p "Also copy $ADMIN_USER's API keys/tokens and OpenCode logins (shares your paid accounts)? [y/N] " share_secrets
+    secrets_flag=()
+    [[ "$share_secrets" =~ ^[Yy]$ ]] && secrets_flag=(--with-secrets)
+    "$NODE_BIN" "$INSTALL_DIR/scripts/multi-user/migrate-opencode-setup.mjs" \
+      --admin-home "$ADMIN_HOME" --target "$OPENCODE_DIR" ${secrets_flag[@]+"${secrets_flag[@]}"}
+    chown -R "$TARGET_USER:$TARGET_GROUP" "$OPENCODE_DIR"
+    [[ -d "$TARGET_HOME/.local" ]] && chown -R "$TARGET_USER:$TARGET_GROUP" "$TARGET_HOME/.local"
+  fi
+fi
+
+echo "==> Local engine (Claude Code Rust playground) for $TARGET_USER"
+# /api/local-engine needs a build-your-own-claude-code checkout (playground/rust/your_program.sh) and an agent
+# roster. Copy the admin's checkout without build output (cargo rebuilds on first run) and point the roster at the
+# migrated OpenCode config, which holds every agent and subagent.
+PLAYGROUND_DIR="$TARGET_HOME/0-claudecode/build-your-own-claude-code"
+PLAYGROUND_SRC=""
+for candidate in "${ADMIN_HOME:-/nonexistent}/0-claudecode/build-your-own-claude-code" \
+  "$(dirname "$SOURCE_REPO")/0-claudecode/build-your-own-claude-code" \
+  "$(dirname "$(dirname "$SOURCE_REPO")")/0-claudecode/build-your-own-claude-code"; do
+  if [[ -f "$candidate/playground/rust/your_program.sh" ]]; then PLAYGROUND_SRC="$candidate"; break; fi
+done
+if [[ -n "$PLAYGROUND_SRC" ]]; then
+  mkdir -p "$PLAYGROUND_DIR"
+  rsync -a --delete --exclude target --exclude node_modules --exclude .env --exclude '.env.*' \
+    "$PLAYGROUND_SRC"/ "$PLAYGROUND_DIR"/
+  chown -R "$TARGET_USER:$TARGET_GROUP" "$TARGET_HOME/0-claudecode"
+  echo "    copied $PLAYGROUND_SRC -> $PLAYGROUND_DIR"
+elif [[ ! -f "$PLAYGROUND_DIR/playground/rust/your_program.sh" ]]; then
+  echo "WARNING: no build-your-own-claude-code checkout found; the local engine will report 'Claude Code (Rust) not found'." >&2
+fi
+ROSTER=""
+for candidate in "$TARGET_HOME/.config/opencode/opencode.json" "$TARGET_HOME/.config/opencode/opencode.jsonc"; do
+  if [[ -f "$candidate" ]]; then ROSTER="$candidate"; break; fi
+done
+for tool in cargo bun; do
+  if ! as_user bash -c "command -v $tool" >/dev/null 2>&1; then
+    echo "WARNING: '$tool' is not on $TARGET_USER's PATH; the local engine needs it (see scripts/multi-user/README.md)." >&2
+  fi
+done
+LOCAL_ENGINE_ENV=""
+[[ -f "$PLAYGROUND_DIR/playground/rust/your_program.sh" ]] && LOCAL_ENGINE_ENV+="    <key>CLAUDE_CODE_PLAYGROUND</key><string>${PLAYGROUND_DIR}</string>
+"
+[[ -n "$ROSTER" ]] && LOCAL_ENGINE_ENV+="    <key>CLAUDE_CODE_ROSTER</key><string>${ROSTER}</string>
+"
 
 echo "==> Setting the CodeNomad login for $TARGET_USER"
 if [[ -f "$CONFIG_DIR/auth.json" ]]; then
@@ -135,7 +207,8 @@ cat >"$PLIST" <<PLIST
   <key>ProgramArguments</key>
   <array>
     <string>${NODE_BIN}</string>
-    <string>${INSTALL_DIR}/packages/server/dist/bin.js</string>
+    <string>${TSX_CLI}</string>
+    <string>${SERVER_ENTRY}</string>
     <string>--host</string><string>127.0.0.1</string>
     <string>--http</string><string>true</string>
     <string>--https</string><string>false</string>
@@ -156,7 +229,7 @@ cat >"$PLIST" <<PLIST
     <key>TUNNEL_PUBLIC_URL</key><string>https://${PUBLIC_HOST}</string>
     <key>OLLAMA_BASE_URL</key><string>${OLLAMA_URL}</string>
     <key>OLLAMA_HOST</key><string>${OLLAMA_URL}</string>
-  </dict>
+${LOCAL_ENGINE_ENV}  </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
@@ -168,18 +241,42 @@ PLIST
 chown root:wheel "$PLIST"
 chmod 644 "$PLIST"
 
-launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
-launchctl bootstrap system "$PLIST"
+# bootout returns before launchd has finished removing the job; bootstrapping while it is still loaded
+# fails with "Bootstrap failed: 5: Input/output error". Wait until it is gone, then retry briefly.
+if launchctl print "system/$LABEL" >/dev/null 2>&1; then
+  echo "==> Unloading the previous launchd job"
+  launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
+  for _ in $(seq 1 30); do
+    launchctl print "system/$LABEL" >/dev/null 2>&1 || break
+    sleep 1
+  done
+fi
+bootstrapped=false
+for _ in 1 2 3 4 5; do
+  if launchctl bootstrap system "$PLIST" 2>/dev/null; then bootstrapped=true; break; fi
+  sleep 2
+done
+if [[ "$bootstrapped" != true ]]; then
+  launchctl bootstrap system "$PLIST" || {
+    echo "launchctl could not load $PLIST. Try: sudo launchctl bootout system/$LABEL; sleep 5; sudo launchctl bootstrap system $PLIST" >&2
+    exit 1
+  }
+fi
 
 echo "==> Waiting for the server on 127.0.0.1:$PORT"
-for _ in $(seq 1 30); do
-  curl -fsS -o /dev/null "http://127.0.0.1:$PORT/api/auth/status" && break
+for _ in $(seq 1 45); do
+  curl -fs -o /dev/null "http://127.0.0.1:$PORT/api/auth/status" && break
   sleep 2
 done
 if curl -fsS "http://127.0.0.1:$PORT/api/auth/status"; then
   echo
 else
-  echo "Server did not answer; check $LOG_DIR/server.err.log" >&2
+  echo "Server did not answer on port $PORT. launchd state:" >&2
+  launchctl print "system/$LABEL" 2>&1 | grep -E "state =|last exit|runs =" >&2 || true
+  echo "--- last lines of $LOG_DIR/server.err.log:" >&2
+  tail -n 40 "$LOG_DIR/server.err.log" >&2 2>/dev/null || true
+  echo "--- last lines of $LOG_DIR/server.log:" >&2
+  tail -n 20 "$LOG_DIR/server.log" >&2 2>/dev/null || true
   exit 1
 fi
 

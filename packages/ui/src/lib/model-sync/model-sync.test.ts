@@ -23,6 +23,7 @@ import {
   matchesFilter,
   providerGroups,
   inconclusiveKind,
+  statusKind,
   rowKey,
 } from "./filter-models"
 
@@ -435,5 +436,84 @@ describe("matchesFilter", () => {
     assert.strictEqual(matchesFilter(base, "capabilities", "reasoning", null), true)
     assert.strictEqual(matchesFilter(base, "capabilities", "image", null), false)
     assert.strictEqual(matchesFilter(base, "capabilities", "video", null), false)
+  })
+
+  it("status: field-scoped to the display status kind", () => {
+    assert.strictEqual(matchesFilter(base, "status", "available", null), true)
+    assert.strictEqual(matchesFilter(base, "status", "Available", null), true)
+    assert.strictEqual(matchesFilter(base, "status", "key", null), false)
+    // Must NOT match model name/provider/type as broad fallback
+    assert.strictEqual(matchesFilter(base, "status", "qwen", null), false)
+    assert.strictEqual(matchesFilter(base, "status", "ollama", null), false)
+    assert.strictEqual(matchesFilter(base, "status", "", null), true)
+  })
+
+  it("status: unknown rows split into key/timeout/other kinds", () => {
+    const keyRow: SyncedModelRow = { ...base, status: "unknown", errorDetails: "No API key: set X" }
+    const timeoutRow: SyncedModelRow = { ...base, status: "unknown", errorDetails: "Timeout: aborted" }
+    assert.strictEqual(matchesFilter(keyRow, "status", "key", null), true)
+    assert.strictEqual(matchesFilter(keyRow, "status", "available", null), false)
+    assert.strictEqual(matchesFilter(timeoutRow, "status", "timeout", null), true)
+    assert.strictEqual(matchesFilter(timeoutRow, "status", "key", null), false)
+  })
+})
+
+// --- statusKind ---
+describe("statusKind", () => {
+  it("passes through non-unknown statuses", () => {
+    assert.strictEqual(statusKind({ status: "available" }), "available")
+    assert.strictEqual(statusKind({ status: "insufficient_funds" }), "insufficient_funds")
+    assert.strictEqual(statusKind({ status: "error" }), "error")
+    assert.strictEqual(statusKind({ status: "testing" }), "testing")
+  })
+
+  it("splits unknown by inconclusiveKind", () => {
+    assert.strictEqual(statusKind({ status: "unknown", errorDetails: "No API key: x" }), "key")
+    assert.strictEqual(statusKind({ status: "unknown", errorDetails: "Authentication error: x" }), "key")
+    assert.strictEqual(statusKind({ status: "unknown", errorDetails: "Timeout: x" }), "timeout")
+    assert.strictEqual(statusKind({ status: "unknown", errorDetails: "Rate limited: x" }), "other")
+    assert.strictEqual(statusKind({ status: "unknown" }), "unknown")
+  })
+})
+
+// --- providerGroups status filter ---
+describe("providerGroups status filter", () => {
+  const row = (modelId: string, status: string, errorDetails?: string): SyncedModelRow => ({
+    providerId: "p",
+    providerName: "P",
+    modelId,
+    modelName: modelId,
+    contextWindow: "1K",
+    capabilities: { tools: false, image: false, video: false, reasoning: false, audio: false, cloud: false },
+    status,
+    type: "p",
+    lastTested: null,
+    errorDetails,
+  })
+  const models = [
+    row("ok", "available"),
+    row("nokey", "unknown", "No API key: set X"),
+    row("nocredits", "insufficient_funds"),
+    row("timeout", "unknown", "Timeout: aborted"),
+  ]
+  const ids = (opts: Parameters<typeof providerGroups>[1]) =>
+    providerGroups(models, opts).flatMap((g) => g.models.map((m) => m.modelId))
+
+  it("no statusQuery → no restriction", () => {
+    assert.deepStrictEqual(ids({ filter: "status" }), ["ok", "nokey", "nocredits", "timeout"])
+  })
+
+  it("statusQuery filters by display kind", () => {
+    assert.deepStrictEqual(ids({ filter: "status", statusQuery: "available" }), ["ok"])
+    assert.deepStrictEqual(ids({ filter: "status", statusQuery: "key" }), ["nokey"])
+    assert.deepStrictEqual(ids({ filter: "status", statusQuery: "insufficient_funds" }), ["nocredits"])
+    assert.deepStrictEqual(ids({ filter: "status", statusQuery: "timeout" }), ["timeout"])
+  })
+
+  it("statusQuery is case-insensitive; under the status filter search is the status query", () => {
+    assert.deepStrictEqual(ids({ filter: "status", statusQuery: "AVAILABLE" }), ["ok"])
+    // search IS the status query under the status filter (category/id/model pattern)
+    assert.deepStrictEqual(ids({ filter: "status", search: "key" }), ["nokey"])
+    assert.deepStrictEqual(ids({ filter: "status", search: "timeout" }), ["timeout"])
   })
 })
