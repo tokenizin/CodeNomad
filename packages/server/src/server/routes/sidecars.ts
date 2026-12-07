@@ -30,6 +30,11 @@ const SideCarUpdateSchema = SideCarCreateSchema.omit({ kind: true }).partial().r
   message: "At least one field is required",
 })
 
+const SideCarActionSchema = z.object({
+  action: z.enum(["stop", "restart"]),
+  ids: z.array(z.string().trim().min(1)).min(1).max(100),
+})
+
 export function registerSideCarRoutes(app: FastifyInstance, deps: RouteDeps) {
   app.get("/api/sidecars", async () => {
     return { sidecars: await deps.sidecarManager.list() }
@@ -73,6 +78,17 @@ export function registerSideCarRoutes(app: FastifyInstance, deps: RouteDeps) {
       return { error: "SideCar not found" }
     }
     reply.code(204)
+  })
+
+  // Bulk stop/restart. Always 200 with per-SideCar results so one failure
+  // doesn't hide the outcome of the others.
+  app.post("/api/sidecars/actions", async (request, reply) => {
+    const parsed = SideCarActionSchema.safeParse(request.body ?? {})
+    if (!parsed.success) {
+      reply.code(400)
+      return { error: "Expected { action: 'stop' | 'restart', ids: string[] }" }
+    }
+    return { results: await deps.sidecarManager.control(parsed.data.action, parsed.data.ids) }
   })
 
   // ── Log tail SSE endpoint ──────────────────────────────────────────

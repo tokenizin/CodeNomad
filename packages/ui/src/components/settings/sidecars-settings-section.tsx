@@ -1,8 +1,9 @@
-import { createMemo, createSignal, For, Show, onMount, type Component } from "solid-js"
-import { Globe, Loader2, Plus, Trash2 } from "lucide-solid"
+import { createMemo, createSignal, Show, onMount, type Component } from "solid-js"
+import { Globe, Loader2, Plus } from "lucide-solid"
 import { useI18n } from "../../lib/i18n"
 import { serverApi } from "../../lib/api-client"
-import { ensureSidecarsLoaded, sidecars, sidecarsLoading } from "../../stores/sidecars"
+import { ensureSidecarsLoaded } from "../../stores/sidecars"
+import { SideCarsListCard } from "./sidecars-list-card"
 
 function deriveSidecarId(value: string): string {
   return value
@@ -19,16 +20,13 @@ export const SideCarsSettingsSection: Component = () => {
   const [port, setPort] = createSignal("3000")
   const [insecure, setInsecure] = createSignal(false)
   const [prefixMode, setPrefixMode] = createSignal<"strip" | "preserve">("strip")
-  const [busyId, setBusyId] = createSignal<string | null>(null)
   const [creating, setCreating] = createSignal(false)
   const [formError, setFormError] = createSignal<string | null>(null)
-  const [actionError, setActionError] = createSignal<string | null>(null)
 
   onMount(() => {
     void ensureSidecarsLoaded()
   })
 
-  const orderedSidecars = createMemo(() => Array.from(sidecars().values()).sort((a, b) => a.name.localeCompare(b.name)))
   const derivedId = createMemo(() => deriveSidecarId(name()) || "your-sidecar")
 
   async function handleCreate() {
@@ -57,18 +55,6 @@ export const SideCarsSettingsSection: Component = () => {
       setFormError(error instanceof Error ? error.message : String(error))
     } finally {
       setCreating(false)
-    }
-  }
-
-  async function handleDelete(id: string) {
-    setBusyId(id)
-    setActionError(null)
-    try {
-      await serverApi.deleteSidecar(id)
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error))
-    } finally {
-      setBusyId(null)
     }
   }
 
@@ -155,47 +141,7 @@ export const SideCarsSettingsSection: Component = () => {
         </div>
       </div>
 
-      <div class="settings-card">
-        <div class="settings-card-header">
-          <div>
-            <h3 class="settings-card-title">{t("sidecars.settings.listTitle")}</h3>
-            <p class="settings-card-subtitle">{t("sidecars.settings.listSubtitle")}</p>
-          </div>
-        </div>
-
-        <div class="settings-card-content">
-          <Show when={actionError()}>
-            <div class="text-sm text-red-500">{actionError()}</div>
-          </Show>
-
-          <Show when={!sidecarsLoading()} fallback={<div class="settings-card-message">{t("sidecars.picker.loading")}</div>}>
-            <Show when={orderedSidecars().length > 0} fallback={<div class="settings-card-message">{t("sidecars.settings.empty")}</div>}>
-              <For each={orderedSidecars()}>
-                {(sidecar) => (
-                  <div class="settings-toggle-row settings-toggle-row-compact">
-                    <div>
-                      <div class="settings-toggle-title">{sidecar.name}</div>
-                      <div class="settings-toggle-caption">
-                        {t("sidecars.kind.port")} · {sidecar.insecure ? "http" : "https"}://127.0.0.1:{sidecar.port}
-                      </div>
-                      <div class="settings-toggle-caption">
-                        {t("sidecars.basePath")}: <code>/sidecars/{sidecar.id}</code> · {t(`sidecars.form.prefixMode.${sidecar.prefixMode}`)}
-                      </div>
-                    </div>
-
-                    <div class="flex items-center gap-2">
-                      <span class="text-xs text-secondary min-w-[4.5rem] text-right">{t(`sidecars.status.${sidecar.status}`)}</span>
-                      <button type="button" class="selector-button selector-button-secondary" disabled={busyId() === sidecar.id} onClick={() => void handleDelete(sidecar.id)}>
-                        <Trash2 class="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </Show>
-          </Show>
-        </div>
-      </div>
+      <SideCarsListCard />
     </div>
   )
 }

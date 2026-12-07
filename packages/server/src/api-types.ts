@@ -343,6 +343,36 @@ export interface SideCar {
   updatedAt: string
 }
 
+export type SideCarAction = "stop" | "restart"
+
+/** Machine-readable failure reasons so the UI can localize them. */
+export type SideCarActionFailureCode =
+  | "not_found"
+  | "not_running"
+  | "no_process"
+  | "protected"
+  | "not_respawned"
+  | "unsupported"
+  | "failed"
+
+export interface SideCarActionRequest {
+  action: SideCarAction
+  ids: string[]
+}
+
+export interface SideCarActionResult {
+  id: string
+  ok: boolean
+  /** Status observed after the action finished. */
+  status: SideCarStatus
+  code?: SideCarActionFailureCode
+  error?: string
+}
+
+export interface SideCarActionResponse {
+  results: SideCarActionResult[]
+}
+
 export interface PreviewSession {
   token: string
   sessionId: string

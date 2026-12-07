@@ -2,7 +2,15 @@ import { connect } from "net"
 import type { EventBus } from "../events/bus"
 import type { Logger } from "../logger"
 import type { SettingsService } from "../settings/service"
-import type { SideCar, SideCarKind, SideCarPrefixMode, SideCarStatus } from "../api-types"
+import type {
+  SideCar,
+  SideCarAction,
+  SideCarActionResult,
+  SideCarKind,
+  SideCarPrefixMode,
+  SideCarStatus,
+} from "../api-types"
+import { restartListener, SideCarControlError, stopListener } from "./process-control"
 
 interface SideCarManagerOptions {
   settings: SettingsService
@@ -118,6 +126,58 @@ export class SideCarManager {
     this.persistConfigs()
     this.options.eventBus.publish({ type: "sidecar.removed", sidecarId: id })
     return true
+  }
+
+  /**
+   * Stop or restart several SideCars at once. SideCars that share a port are
+   * the same process, so each port is acted on once and the outcome is shared.
+   * One failure never aborts the rest of the batch.
+   */
+  async control(action: SideCarAction, ids: string[]): Promise<SideCarActionResult[]> {
+    const uniqueIds = Array.from(new Set(ids))
+    const byPort = new Map<number, string[]>()
+    const results = new Map<string, SideCarActionResult>()
+
+    for (const id of uniqueIds) {
+      const record = this.configs.get(id)
+      if (!record) {
+        results.set(id, { id, ok: false, status: "stopped", code: "not_found", error: "SideCar not found" })
+        continue
+      }
+      byPort.set(record.port, [...(byPort.get(record.port) ?? []), id])
+    }
+
+    await Promise.all(
+      Array.from(byPort.entries()).map(async ([port, groupIds]) => {
+        let failure: SideCarControlError | null = null
+        try {
+          if (action === "stop") {
+            await stopListener(port)
+          } else {
+            await restartListener(port)
+          }
+        } catch (error) {
+          failure =
+            error instanceof SideCarControlError
+              ? error
+              : new SideCarControlError("failed", error instanceof Error ? error.message : String(error))
+          this.options.logger.warn({ sidecarIds: groupIds, port, action, err: error }, "SideCar control action failed")
+        }
+
+        for (const id of groupIds) {
+          await this.refreshPortSideCar(id)
+          const status = this.runtime.get(id)?.status ?? "stopped"
+          results.set(
+            id,
+            failure
+              ? { id, ok: false, status, code: failure.code, error: failure.message }
+              : { id, ok: true, status },
+          )
+        }
+      }),
+    )
+
+    return uniqueIds.map((id) => results.get(id)!)
   }
 
   async shutdown() {
