@@ -496,4 +496,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Gambar",
   "settings.section.modelSync.type.agent": "Agen",
   "settings.section.modelSync.type.custom": "Kustom",
+  "settings.section.modelSync.group.expand": "Perluas {provider}",
+  "settings.section.modelSync.group.collapse": "Ciutkan {provider}",
+  "settings.section.modelSync.group.expandAll": "Perluas semua",
+  "settings.section.modelSync.group.collapseAll": "Ciutkan semua",
+  "settings.section.modelSync.group.count.one": "{count} model",
+  "settings.section.modelSync.group.count.other": "{count} model",
+  "settings.section.modelSync.emptyProviders.title": "Penyedia tanpa model",
+  "settings.section.modelSync.emptyProviders.noReason": "tidak ada alasan yang dilaporkan",
 } as const

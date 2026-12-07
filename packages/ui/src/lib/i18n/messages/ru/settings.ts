@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Изображение",
   "settings.section.modelSync.type.agent": "Агент",
   "settings.section.modelSync.type.custom": "Другое",
+  "settings.section.modelSync.group.expand": "Развернуть {provider}",
+  "settings.section.modelSync.group.collapse": "Свернуть {provider}",
+  "settings.section.modelSync.group.expandAll": "Развернуть все",
+  "settings.section.modelSync.group.collapseAll": "Свернуть все",
+  "settings.section.modelSync.group.count.one": "Моделей: {count}",
+  "settings.section.modelSync.group.count.other": "Моделей: {count}",
+  "settings.section.modelSync.emptyProviders.title": "Провайдеры без моделей",
+  "settings.section.modelSync.emptyProviders.noReason": "причина не указана",
 } as const

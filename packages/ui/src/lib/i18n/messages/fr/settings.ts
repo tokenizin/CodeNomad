@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Image",
   "settings.section.modelSync.type.agent": "Agent",
   "settings.section.modelSync.type.custom": "Personnalisé",
+  "settings.section.modelSync.group.expand": "Développer {provider}",
+  "settings.section.modelSync.group.collapse": "Réduire {provider}",
+  "settings.section.modelSync.group.expandAll": "Tout développer",
+  "settings.section.modelSync.group.collapseAll": "Tout réduire",
+  "settings.section.modelSync.group.count.one": "{count} modèle",
+  "settings.section.modelSync.group.count.other": "{count} modèles",
+  "settings.section.modelSync.emptyProviders.title": "Fournisseurs sans modèles",
+  "settings.section.modelSync.emptyProviders.noReason": "aucune raison indiquée",
 } as const

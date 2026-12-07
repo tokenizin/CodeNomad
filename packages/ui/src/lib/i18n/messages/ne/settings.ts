@@ -534,4 +534,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Image",
   "settings.section.modelSync.type.agent": "Agent",
   "settings.section.modelSync.type.custom": "Custom",
+  "settings.section.modelSync.group.expand": "{provider} विस्तार गर्नुहोस्",
+  "settings.section.modelSync.group.collapse": "{provider} संक्षिप्त गर्नुहोस्",
+  "settings.section.modelSync.group.expandAll": "सबै विस्तार गर्नुहोस्",
+  "settings.section.modelSync.group.collapseAll": "सबै संक्षिप्त गर्नुहोस्",
+  "settings.section.modelSync.group.count.one": "{count} मोडेल",
+  "settings.section.modelSync.group.count.other": "{count} मोडेलहरू",
+  "settings.section.modelSync.emptyProviders.title": "मोडेल नफर्काउने प्रदायकहरू",
+  "settings.section.modelSync.emptyProviders.noReason": "कुनै कारण रिपोर्ट गरिएको छैन",
 } as const

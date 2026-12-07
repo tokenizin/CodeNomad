@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "图像",
   "settings.section.modelSync.type.agent": "智能体",
   "settings.section.modelSync.type.custom": "自定义",
+  "settings.section.modelSync.group.expand": "展开 {provider}",
+  "settings.section.modelSync.group.collapse": "折叠 {provider}",
+  "settings.section.modelSync.group.expandAll": "全部展开",
+  "settings.section.modelSync.group.collapseAll": "全部折叠",
+  "settings.section.modelSync.group.count.one": "{count} 个模型",
+  "settings.section.modelSync.group.count.other": "{count} 个模型",
+  "settings.section.modelSync.emptyProviders.title": "未返回模型的提供商",
+  "settings.section.modelSync.emptyProviders.noReason": "未报告原因",
 } as const

@@ -3,7 +3,7 @@ import { readFileSync, existsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
 import { randomUUID } from "node:crypto"
-import { findOpencodeJson } from "./service"
+import { findOpencodeJson, getCachedModelMap } from "./service"
 
 export interface ModelTestResult {
   providerId: string
@@ -37,11 +37,12 @@ export interface TestModelOptions {
 
 // OpenCode Go rejects requests without a session header ("Request is missing
 // x-opencode-session and cannot be routed efficiently"). OpenCode sends its
-// session id (ses_...); use one id per server process for test calls.
+// session id (ses_...); use one id per server process for test calls. Zen takes
+// the same header, so both OpenCode endpoints get it.
 const OPENCODE_TEST_SESSION = `ses_${randomUUID().replace(/-/g, "")}`
 
 function providerHeaders(providerId: string): Record<string, string> {
-  return providerId === "opencode-go" ? { "x-opencode-session": OPENCODE_TEST_SESSION } : {}
+  return providerId === "opencode-go" || providerId === "opencode" ? { "x-opencode-session": OPENCODE_TEST_SESSION } : {}
 }
 
 const TEST_PROMPT = "Say 'OK' if you can receive this message."
@@ -68,6 +69,7 @@ const RECOMMENDATION_DOCS: Record<string, { url: string; label: string }> = {
   nvidia: { url: "https://build.nvidia.com/settings/api-keys", label: "NVIDIA NIM keys" },
   nous: { url: "https://inference-api.nousresearch.com/", label: "Nous Research Inference API" },
   "opencode-go": { url: "https://opencode.ai/docs/go/", label: "OpenCode Go docs" },
+  opencode: { url: "https://opencode.ai/docs/zen/", label: "OpenCode Zen docs" },
   ollama: { url: "https://github.com/ollama/ollama/blob/main/docs/faq.md", label: "Ollama FAQ" },
 }
 
@@ -256,27 +258,35 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
   return { status: "error", details: message }
 }
 
-async function testModelViaOpenAICompatible(options: TestModelOptions): Promise<ModelTestResult> {
+/** An alternate request for OpenAI-style endpoints that are not /chat/completions. */
+interface OpenAIStyleRequest {
+  path: string
+  body: Record<string, unknown>
+}
+
+async function testModelViaOpenAICompatible(options: TestModelOptions, request?: OpenAIStyleRequest): Promise<ModelTestResult> {
   const { providerId, modelId, apiKey, baseUrl, timeoutMs = DEFAULT_TIMEOUT } = options
   const startTime = Date.now()
+  const path = request?.path ?? "/chat/completions"
+  const body = request?.body ?? {
+    model: modelId,
+    messages: [{ role: "user", content: TEST_PROMPT }],
+    max_tokens: 10,
+    temperature: 0,
+  }
   
   try {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
     
-    const response = await fetch(`${baseUrl}/chat/completions`, {
+    const response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
         ...providerHeaders(providerId),
       },
-      body: JSON.stringify({
-        model: modelId,
-        messages: [{ role: "user", content: TEST_PROMPT }],
-        max_tokens: 10,
-        temperature: 0,
-      }),
+      body: JSON.stringify(body),
       signal: controller.signal,
     })
     
@@ -564,6 +574,7 @@ const PROVIDER_KEY_ENV: Record<string, string[]> = {
   nvidia: ["NVIDIA_API_KEY", "NVIDIA_NIM_API_KEY"],
   nous: ["NOUS_API_KEY"],
   "opencode-go": ["OPENCODE_API_KEY", "OPENCODE_GO_API_KEY"],
+  opencode: ["OPENCODE_API_KEY"],
 }
 
 type ProviderSettings = { apiKey?: string; baseURL?: string }
@@ -645,9 +656,49 @@ function resolveBaseUrl(providerId: string, baseUrl?: string): string {
   return url
 }
 
-// OpenCode Go serves Qwen and MiniMax models only in Anthropic /messages format
-function usesAnthropicFormat(providerId: string, modelId: string): boolean {
-  return providerId === "opencode-go" && /^(qwen|minimax)/i.test(modelId)
+/**
+ * The API surface a model is reachable on. OpenCode serves each model on one
+ * API (`chat-completions`, `messages`, `responses`, ...) and answers a request
+ * on any other with an error, so the synced `apiFormat` (the live list's
+ * `recommended_api`) decides the endpoint. Without a synced value, fall back to
+ * the old OpenCode Go name heuristic (Qwen/MiniMax via /messages), then to
+ * chat-completions, which every other provider here uses.
+ */
+export function resolveApiFormat(providerId: string, modelId: string): string {
+  const synced = getCachedModelMap().get(`${providerId}/${modelId}`)?.apiFormat
+  if (synced) return synced
+  if (providerId === "opencode-go" && /^(qwen|minimax)/i.test(modelId)) return "messages"
+  return "chat-completions"
+}
+
+/** Test a model on the endpoint its API format names. */
+function testModelViaApiFormat(options: TestModelOptions, apiFormat: string): Promise<ModelTestResult> {
+  switch (apiFormat) {
+    case "chat-completions":
+      return testModelViaOpenAICompatible(options)
+    case "messages":
+      return testModelViaAnthropic(options)
+    case "responses":
+      // max_output_tokens has a floor of 16 on the Responses API.
+      return testModelViaOpenAICompatible(options, {
+        path: "/responses",
+        body: { model: options.modelId, input: TEST_PROMPT, max_output_tokens: 16 },
+      })
+    default: {
+      // e.g. Gemini "interactions"/"generate-content": no probe for it yet. Say
+      // so rather than send a request that can only fail and mislabel the model.
+      const details = `Not verified: the "${apiFormat}" API is not supported by the model tester yet`
+      return Promise.resolve({
+        providerId: options.providerId,
+        modelId: options.modelId,
+        status: "unknown",
+        latencyMs: 0,
+        errorDetails: details,
+        recommendations: buildRecommendations(options.providerId, "unknown", details),
+        testedAt: Date.now(),
+      })
+    }
+  }
 }
 
 export async function testModel(rawOptions: TestModelOptions): Promise<ModelTestResult> {
@@ -691,14 +742,13 @@ export async function testModel(rawOptions: TestModelOptions): Promise<ModelTest
       case "nvidia":
       case "nous":
       case "opencode-go":
+      case "opencode":
       case "openrouter-fallback":
       case "ornith":
       case "mlx":
       case "mlx-deepseek": {
         const baseUrl = resolveBaseUrl(providerId, options.baseUrl)
-        result = usesAnthropicFormat(providerId, options.modelId)
-          ? await testModelViaAnthropic({ ...options, baseUrl })
-          : await testModelViaOpenAICompatible({ ...options, baseUrl })
+        result = await testModelViaApiFormat({ ...options, baseUrl }, resolveApiFormat(providerId, options.modelId))
         break
       }
       case "anthropic":
@@ -739,6 +789,8 @@ function getBaseUrlForProvider(providerId: string): string {
       return "https://inference-api.nousresearch.com/v1"
     case "opencode-go":
       return "https://opencode.ai/zen/go/v1"
+    case "opencode":
+      return "https://opencode.ai/zen/v1"
     case "openrouter-fallback":
       return "http://127.0.0.1:11436/v1"
     case "ornith":

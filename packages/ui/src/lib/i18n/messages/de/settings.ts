@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Bild",
   "settings.section.modelSync.type.agent": "Agent",
   "settings.section.modelSync.type.custom": "Benutzerdefiniert",
+  "settings.section.modelSync.group.expand": "{provider} aufklappen",
+  "settings.section.modelSync.group.collapse": "{provider} zuklappen",
+  "settings.section.modelSync.group.expandAll": "Alle aufklappen",
+  "settings.section.modelSync.group.collapseAll": "Alle zuklappen",
+  "settings.section.modelSync.group.count.one": "{count} Modell",
+  "settings.section.modelSync.group.count.other": "{count} Modelle",
+  "settings.section.modelSync.emptyProviders.title": "Anbieter ohne Modelle",
+  "settings.section.modelSync.emptyProviders.noReason": "kein Grund gemeldet",
 } as const

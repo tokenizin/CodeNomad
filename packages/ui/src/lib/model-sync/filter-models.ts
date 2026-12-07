@@ -28,6 +28,8 @@ export interface SyncedModelRow {
   type: string
   lastTested: number | null
   errorDetails?: string
+  /** API the provider serves this model on (OpenCode: chat-completions | messages | responses | ...). */
+  apiFormat?: string
 }
 
 export interface ProviderGroup {
@@ -96,6 +98,7 @@ export function rowsFromSyncResults(results: readonly unknown[] | null | undefin
         type: String(model.source ?? "unknown"),
         lastTested: model.lastTested === null || model.lastTested === undefined ? null : Number(model.lastTested),
         errorDetails: (model.errorDetails as string | undefined) ?? undefined,
+        apiFormat: typeof model.apiFormat === "string" && model.apiFormat ? model.apiFormat : undefined,
       })
     }
   }

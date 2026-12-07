@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "画像",
   "settings.section.modelSync.type.agent": "エージェント",
   "settings.section.modelSync.type.custom": "カスタム",
+  "settings.section.modelSync.group.expand": "{provider} を展開",
+  "settings.section.modelSync.group.collapse": "{provider} を折りたたむ",
+  "settings.section.modelSync.group.expandAll": "すべて展開",
+  "settings.section.modelSync.group.collapseAll": "すべて折りたたむ",
+  "settings.section.modelSync.group.count.one": "{count} モデル",
+  "settings.section.modelSync.group.count.other": "{count} モデル",
+  "settings.section.modelSync.emptyProviders.title": "モデルを返さなかったプロバイダー",
+  "settings.section.modelSync.emptyProviders.noReason": "理由は報告されていません",
 } as const

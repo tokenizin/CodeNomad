@@ -594,4 +594,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "Image",
   "settings.section.modelSync.type.agent": "Agent",
   "settings.section.modelSync.type.custom": "Custom",
+  "settings.section.modelSync.group.expand": "Expand {provider}",
+  "settings.section.modelSync.group.collapse": "Collapse {provider}",
+  "settings.section.modelSync.group.expandAll": "Expand all",
+  "settings.section.modelSync.group.collapseAll": "Collapse all",
+  "settings.section.modelSync.group.count.one": "{count} model",
+  "settings.section.modelSync.group.count.other": "{count} models",
+  "settings.section.modelSync.emptyProviders.title": "Providers that returned no models",
+  "settings.section.modelSync.emptyProviders.noReason": "no reason was reported",
 } as const

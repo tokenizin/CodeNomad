@@ -12,7 +12,7 @@ import { getGoogleModels, transformGoogleModels } from "./providers/google"
 import { getOpenAIModels, transformOpenAIModels } from "./providers/openai"
 import { getNvidiaModels, transformNvidiaModels } from "./providers/nvidia"
 import { getNousModels, transformNousModels } from "./providers/nous"
-import { getOpenCodeGoModels, transformOpenCodeGoModels } from "./providers/opencode-go"
+import { fetchOpenCodeGoModels, getOpenCodeGoModels, transformOpenCodeGoModels } from "./providers/opencode-go"
 import { getOpenRouterFallbackModels, transformOpenRouterFallbackModels } from "./providers/openrouter-fallback"
 import { getOrnithModels, transformOrnithModels } from "./providers/ornith"
 import { getMLXModels, transformMLXModels } from "./providers/mlx"
@@ -31,7 +31,13 @@ import { getGroqModels, probeGroqModels, transformGroqModels } from "./providers
 import { getLongCatModels, transformLongCatModels } from "./providers/longcat"
 import { getVercelModels, probeVercelModels, transformVercelModels } from "./providers/vercel"
 import { getXaiModels, probeXaiModels, transformXaiModels } from "./providers/xai"
-import { getOpencodeModels, probeOpencodeModels, transformOpencodeModels } from "./providers/opencode"
+import {
+  fetchOpencodeLiveModels,
+  getOpencodeModels,
+  transformOpencodeLiveModels,
+  transformOpencodeModels,
+} from "./providers/opencode"
+import { modelCatalogPath } from "./providers/catalog"
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -49,6 +55,12 @@ export interface SyncedModel {
   lastTested: number
   errorDetails?: string
   source: "config" | "live" | "merged"
+  /**
+   * API surface the provider serves this model on (`chat-completions`,
+   * `messages`, `responses`, ...). Set for the OpenCode endpoints, whose models
+   * are each reachable on exactly one API; the tester routes by it.
+   */
+  apiFormat?: string
   /** Canonical gating record. Legacy `status` is mirrored, not re-interpreted. */
   availability?: ModelAvailability
 }
@@ -641,8 +653,11 @@ async function fetchProviderModels(
         break
       }
       case "opencode-go": {
-        const rawModels = getOpenCodeGoModels()
-        models = transformOpenCodeGoModels(rawModels).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+        // Live list first; on failure `getOpenCodeGoModels()` is the offline snapshot.
+        const live = await fetchOpenCodeGoModels(config.apiKey)
+        if (live.error) warnings.push(live.error)
+        const source = live.models ? "live" : "config"
+        models = transformOpenCodeGoModels(getOpenCodeGoModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source }))
         break
       }
       case "openrouter-fallback": {
@@ -718,9 +733,18 @@ async function fetchProviderModels(
         break
       }
       case "opencode": {
-        const probe = await probeOpencodeModels()
-        if (probe.error) warnings.push(probe.error)
-        models = transformOpencodeModels(getOpencodeModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+        // The live list is authoritative (limits/cost/capabilities/API per model);
+        // the models.dev catalog is only the fallback when the endpoint is down.
+        const live = await fetchOpencodeLiveModels(config.apiKey)
+        if (live.models) {
+          models = transformOpencodeLiveModels(live.models).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "live" }))
+        } else {
+          if (live.error) warnings.push(live.error)
+          models = transformOpencodeModels(getOpencodeModels()).map((m) => ({ ...m, status: "unknown" as ModelStatus, lastTested: 0, source: "config" }))
+          if (models.length === 0) {
+            warnings.push(`OpenCode: no models — the live list is unreachable and the local catalog (${modelCatalogPath()}) is missing or has no "opencode" provider`)
+          }
+        }
         break
       }
       default:
@@ -770,6 +794,10 @@ export async function syncProviderModels(
   
   try {
     const liveModels = await fetchProviderModels(config, errors)
+    // A provider that yields nothing must say so; otherwise it silently vanishes from the UI.
+    if (liveModels.length === 0 && errors.length === 0) {
+      errors.push(`${config.name}: provider returned no models`)
+    }
     
     // Create a map of configured models for comparison
     const configuredMap = new Map(configuredModels.map((m) => [`${providerId}/${m.id}`, m]))

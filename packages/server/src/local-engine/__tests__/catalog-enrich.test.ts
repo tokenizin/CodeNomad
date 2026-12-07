@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it } from "node:test"
 
+import { getOpenCodeGoModels } from "../../model-sync/providers/opencode-go"
 import { enrichRustCatalog, findModelDetails, ollamaHostFromBaseUrl, providerForBaseUrl } from "../catalog-enrich"
 
 const caps = (over: Record<string, boolean> = {}) => ({
@@ -67,17 +68,24 @@ describe("catalog enrichment", () => {
       syncResults: () => [],
       fetchOllamaModels: async () => { throw new Error("down") },
     })
-    // The enricher deliberately merges all five static opencode-go models on
-    // top of the three catalog ids, even though Ollama is unreachable.
-    assert.equal(result.models.length, 8)
+    // The enricher deliberately merges every opencode-go model on top of the
+    // three catalog ids, even though Ollama is unreachable. Derived from the
+    // list itself: it tracks what OpenCode Go serves, so its size changes.
+    const goIds = getOpenCodeGoModels().map((m) => m.id)
+    assert.ok(goIds.length > 5, "the Go list is the live/snapshot list, not the old five-model guess")
+    assert.equal(result.models.length, 3 + goIds.length)
     const byId = Object.fromEntries(result.models.map((m) => [m.id, m]))
     for (const id of ["qwen3:8b", "gemma4:26b", "new-pull:latest"]) {
       assert.ok(byId[id], `${id} should remain in the catalog`)
       assert.equal(byId[id].capabilities, undefined, `${id} should stay bare when Ollama is down`)
     }
-    for (const id of ["mimo-v2.5", "mimo-v2.5-pro", "kimi-k3", "qwen3.7-plus", "grok-4.5"]) {
+    for (const id of goIds) {
       assert.equal(byId[id]?.detailsFrom, "opencode-go")
-      assert.ok(byId[id]?.capabilities, `${id} should come from the static opencode-go catalog`)
+      assert.ok(byId[id]?.capabilities, `${id} should come from the opencode-go list`)
+    }
+    // Retired from OpenCode Go; must not be advertised to the agent any more.
+    for (const id of ["mimo-v2.5", "mimo-v2.5-pro", "grok-4.5"]) {
+      assert.equal(byId[id], undefined, `${id} is no longer served by OpenCode Go`)
     }
   })
 })

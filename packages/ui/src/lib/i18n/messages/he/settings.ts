@@ -536,4 +536,12 @@ export const settingsMessages = {
   "settings.section.modelSync.type.image": "תמונה",
   "settings.section.modelSync.type.agent": "סוכן",
   "settings.section.modelSync.type.custom": "מותאם אישית",
+  "settings.section.modelSync.group.expand": "הרחב את {provider}",
+  "settings.section.modelSync.group.collapse": "כווץ את {provider}",
+  "settings.section.modelSync.group.expandAll": "הרחב הכול",
+  "settings.section.modelSync.group.collapseAll": "כווץ הכול",
+  "settings.section.modelSync.group.count.one": "{count} מודל",
+  "settings.section.modelSync.group.count.other": "{count} מודלים",
+  "settings.section.modelSync.emptyProviders.title": "ספקים ללא מודלים",
+  "settings.section.modelSync.emptyProviders.noReason": "לא דווחה סיבה",
 } as const
