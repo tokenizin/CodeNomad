@@ -159,6 +159,7 @@ export async function handleGetCachedSync(): Promise<Response> {
     status: string
     errorDetails?: string
     lastTested: number
+    verifiedAt?: number
     availability?: ModelAvailability
   }> = {}
   for (const [key, model] of modelMap.entries()) {
@@ -167,6 +168,7 @@ export async function handleGetCachedSync(): Promise<Response> {
       status: model.status,
       errorDetails: model.errorDetails,
       lastTested: model.lastTested,
+      verifiedAt: model.verifiedAt,
       // T6: additive field — cache -> GET /api/model-sync/cached -> picker.
       availability: model.availability,
     }

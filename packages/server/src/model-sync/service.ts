@@ -61,6 +61,12 @@ export interface SyncedModel {
    * are each reachable on exactly one API; the tester routes by it.
    */
   apiFormat?: string
+  /**
+   * When the model's reply to the test prompt last acknowledged it. Set only by
+   * a passing model test, cleared by a failing one, kept across re-syncs. The
+   * picker offers a model only while this is set.
+   */
+  verifiedAt?: number
   /** Canonical gating record. Legacy `status` is mirrored, not re-interpreted. */
   availability?: ModelAvailability
 }
@@ -515,6 +521,8 @@ export function applyModelTestResults(
      * the removed list so re-syncs never re-add or re-test it.
      */
     unsupported?: boolean
+    /** The model's reply acknowledged the test prompt (see SyncedModel.verifiedAt). */
+    acknowledged?: boolean
     /** Explicit availability record, or raw 429/402 headers to normalize. */
     availability?: ModelAvailability
     statusCode?: number
@@ -575,6 +583,7 @@ export function applyModelTestResults(
     model.status = result.status
     model.lastTested = result.testedAt
     model.errorDetails = result.status === "available" ? undefined : result.errorDetails
+    model.verifiedAt = result.status === "available" && result.acknowledged ? result.testedAt : undefined
     // T3: carry availability beside the unchanged legacy status. A 429 keeps
     // status "unknown" but now carries reason "rate_limited" (AV-AC-9).
     model.availability = availabilityForResult(result, result.testedAt)
@@ -823,6 +832,8 @@ export async function syncProviderModels(
           status: configured.status || "unknown",
           lastTested: configured.lastTested || 0,
           errorDetails: configured.errorDetails,
+          // Only a server-side test verifies a model; client-supplied status never does.
+          verifiedAt: previousMap.get(key)?.verifiedAt,
           source: "merged",
           // T3: never reset a blocked model to bare "unknown" on re-sync.
           availability: resolveAvailability(undefined, configured, Date.now()),
@@ -837,6 +848,7 @@ export async function syncProviderModels(
             status: previous.status || "unknown",
             lastTested: previous.lastTested || 0,
             errorDetails: previous.errorDetails,
+            verifiedAt: previous.verifiedAt,
             // T3: previousMap is the other half of the re-sync preservation.
             availability: resolveAvailability(undefined, previous, Date.now()),
           })

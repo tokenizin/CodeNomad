@@ -24,6 +24,8 @@ const realFetch = globalThis.fetch
 let requests: Array<{ url: string; model: string; auth: string | null }> = []
 /** model id → what the stubbed provider answers; default is a 200. */
 let answers = new Map<string, { status: number; message: string }>()
+/** model id → the text it replies with on a 200 (default "OK"). */
+let replies = new Map<string, string>()
 
 before(async () => {
   tester = await import("./tester")
@@ -36,7 +38,7 @@ before(async () => {
     requests.push({ url: String(input), model: body.model, auth })
     const answer = answers.get(body.model)
     if (answer) return Response.json({ error: { message: answer.message } }, { status: answer.status })
-    return Response.json({ ok: true })
+    return Response.json({ choices: [{ message: { content: replies.get(body.model) ?? "OK" }, finish_reason: "stop" }] })
   }) as typeof fetch
 })
 
@@ -47,6 +49,7 @@ after(() => {
 beforeEach(() => {
   requests = []
   answers = new Map()
+  replies = new Map()
   for (const { providerId } of rejections.keyRejections.list()) rejections.keyRejections.clear(providerId)
 })
 
@@ -241,5 +244,57 @@ describe("available-only mapping", () => {
     assert.equal(built.providers[0].keyRejection?.reason, "Incorrect API key")
     assert.equal(built.providers[0].counts.notVerified, 1)
     assert.equal(built.generatedAt, 5)
+  })
+})
+
+describe("acknowledgment of the test prompt", () => {
+  const test = (modelId: string) => tester.testModel({ providerId: "opencode-go", modelId, apiKey: "k", timeoutMs: 2000 })
+
+  it("a 200 whose reply acknowledges the prompt is available and verified", async () => {
+    replies.set("m", "OK")
+    const result = await test("m")
+    assert.equal(result.status, "available")
+    assert.equal(result.acknowledged, true)
+    replies.set("m2", "Okay, I can receive this message.")
+    assert.equal((await test("m2")).acknowledged, true)
+  })
+
+  it("a 200 that ignores the prompt is a failure, not available, and stays retestable", async () => {
+    replies.set("m", "I am a large language model trained by Example Corp.")
+    const result = await test("m")
+    assert.equal(result.status, "error")
+    assert.equal(result.acknowledged, undefined)
+    assert.match(result.errorDetails ?? "", /^No acknowledgment/)
+    assert.ok(!result.unsupported, "never deleted for a wrong reply")
+  })
+
+  it("an empty reply is unverified, not available", async () => {
+    replies.set("m", "")
+    const result = await test("m")
+    assert.equal(result.status, "unknown")
+    assert.match(result.errorDetails ?? "", /empty reply/)
+  })
+
+  it("only an acknowledged test sets verifiedAt in the cache, and a later failure clears it", async () => {
+    service.clearSyncCache()
+    const live = { data: ["v-1"].map((id) => ({ id, name: id, type: "chat", recommended_api: "chat-completions", limit: { context: 1000, output: 100 } })) }
+    const f = globalThis.fetch
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/models") ? Response.json(live) : f(input as RequestInfo, init)) as typeof fetch
+    try {
+      await service.syncProviderModels("opencode-go", [])
+    } finally {
+      globalThis.fetch = f
+    }
+    const cached = () => service.getCachedModelMap().get("opencode-go/v-1")!
+    assert.equal(cached().verifiedAt, undefined)
+
+    service.applyModelTestResults([await test("v-1")])
+    assert.equal(cached().status, "available")
+    assert.ok(cached().verifiedAt)
+
+    replies.set("v-1", "no idea")
+    service.applyModelTestResults([await test("v-1")])
+    assert.equal(cached().verifiedAt, undefined)
   })
 })

@@ -31,6 +31,10 @@ export const settingsMessages = {
   "modelSelector.favorite.add": "Add to favorites",
   "modelSelector.favorite.remove": "Remove from favorites",
   "modelSelector.manageProviders": "Manage Providers",
+  "modelSelector.group.expand": "Expand {provider}",
+  "modelSelector.group.collapse": "Collapse {provider}",
+  "modelSelector.unverified.hidden.one": "{count} model hidden until it passes a model test (Settings → Model Sync)",
+  "modelSelector.unverified.hidden.other": "{count} models hidden until they pass a model test (Settings → Model Sync)",
   // ---- Model availability picker (SCR-2026-12-04-001) ----
   "modelSelector.unavailable.disclosure.one": "{count} temporarily unavailable",
   "modelSelector.unavailable.disclosure.other": "{count} temporarily unavailable",

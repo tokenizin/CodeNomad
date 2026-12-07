@@ -162,3 +162,36 @@
   @apply block text-[11px] font-medium truncate;
   color: var(--text-muted);
 }
+
+/* Collapsible provider group header (the whole row toggles the group) */
+.selector-section-toggle {
+  @apply flex w-full items-center gap-1.5 text-left outline-none;
+  background: transparent;
+}
+
+.selector-section-toggle:focus-visible {
+  @apply ring-2 ring-inset;
+  ring-color: var(--accent-primary);
+}
+
+.selector-section-chevron {
+  @apply w-3 h-3 flex-shrink-0;
+  color: var(--text-muted);
+}
+
+.selector-section-toggle .selector-section-title {
+  @apply flex-1 min-w-0;
+}
+
+.selector-section-count {
+  @apply text-[11px] flex-shrink-0 px-1.5;
+  color: var(--text-muted);
+  border: 1px solid var(--border-base);
+}
+
+.selector-unverified-notice {
+  @apply px-3 py-2 text-xs border-t;
+  color: var(--text-muted);
+  border-color: var(--border-base);
+  background-color: var(--surface-base);
+}
