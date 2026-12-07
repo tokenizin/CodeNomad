@@ -15,10 +15,12 @@ import { buildInstanceBaseUrl, sdkManager } from "../lib/sdk-manager"
 import { sseManager } from "../lib/sse-manager"
 import { serverApi } from "../lib/api-client"
 import { serverEvents } from "../lib/server-events"
-import type { WorkspaceDescriptor, WorkspaceEventPayload, WorkspaceLogEntry } from "../../../server/src/api-types"
+import type { WorkspaceDescriptor, WorkspaceEventPayload, WorkspaceLogEntry } from '@codenomad/api-types'
 import { ensureInstanceConfigLoaded } from "./instance-config"
 import {
   fetchSessions,
+  fetchLocalSessions,
+  hydrateLocalEngine,
   fetchAgents,
   fetchProviders,
   clearInstanceDraftPrompts,
@@ -35,7 +37,7 @@ import { getRootClient } from "./opencode-client"
 import { clearOpenCodeWorkspaceCache, getOpenCodeWorkspaceIdForSession, getOpenCodeWorkspaceIdForWorktree, syncOpenCodeWorkspaces } from "./opencode-workspaces"
 import { clearInstancePreloadCache, prefetchInteractiveResources } from "../lib/instance-preload"
 import { fetchCommands, clearCommands } from "./commands"
-import { serverSettings } from "./preferences"
+import { ensurePreferencesLoaded, preferences, serverSettings } from "./preferences"
 import { sessions, setSessionPendingPermission, setSessionPendingQuestion } from "./session-state"
 import { setHasInstances } from "./ui"
 import { messageStoreBus } from "./message-v2/bus"
@@ -173,8 +175,32 @@ async function getV2RequestLocations(instanceId: string): Promise<V2Location[]> 
 
 const [activeInterruption, setActiveInterruption] = createSignal<Map<string, ActiveInterruption>>(new Map())
 
+/**
+ * With the local engine on, a workspace whose OpenCode failed to start is
+ * still usable: its sessions run through CodeNomad (Claude Code / Rust).
+ */
+function localEngineEnabled(): boolean {
+  return preferences().useRustPlaygroundEngine
+}
+
+function isUsableInstance(instance: { status: string }): boolean {
+  return instance.status === "ready" || (localEngineEnabled() && instance.status === "error")
+}
+
+/** Re-fills agents, models and slash commands after the engine is switched on or off. */
+async function refreshEngineResources(): Promise<void> {
+  for (const [id, instance] of instances().entries()) {
+    await Promise.allSettled([
+      fetchAgents(id),
+      fetchProviders(id),
+      !localEngineEnabled() && instance.client ? fetchCommands(id, instance.client) : Promise.resolve(),
+      fetchLocalSessions(id),
+    ])
+  }
+}
+
 function syncHasInstancesFlag() {
-  const readyExists = Array.from(instances().values()).some((instance) => instance.status === "ready")
+  const readyExists = Array.from(instances().values()).some((instance) => isUsableInstance(instance))
   setHasInstances(readyExists)
 }
 
@@ -218,7 +244,7 @@ function ensureActiveInstanceSelected(): void {
   if (current && instanceMap.has(current)) return
 
   for (const [id, instance] of instanceMap.entries()) {
-    if (instance.status === "ready") {
+    if (isUsableInstance(instance)) {
       setActiveInstanceId(id)
       return
     }
@@ -238,6 +264,9 @@ function upsertWorkspace(descriptor: WorkspaceDescriptor, projectName?: string) 
     // If no tab is currently selected (common after UI refresh),
     // auto-select the first ready instance.
     ensureActiveInstanceSelected()
+  } else if (descriptor.status !== "starting") {
+    // OpenCode isn't running here, but local-engine sessions don't need it.
+    void hydrateLocalEngine(descriptor.id).catch((error: unknown) => log.warn("Failed to load Claude Code (Rust) data", error))
   }
 }
 
@@ -324,7 +353,8 @@ async function syncPendingPermissions(instanceId: string): Promise<void> {
 
     // Remove any stale local permissions missing from server.
     for (const entry of local) {
-      if (!remoteIds.has(entry.id)) {
+      // A permission the Claude Code (Rust) agent asked for is not OpenCode's to know about.
+      if (!remoteIds.has(entry.id) && getPermissionSource(instanceId, entry.id) !== "local") {
         removePermissionFromQueue(instanceId, entry.id)
         removePermissionV2(instanceId, entry.id)
       }
@@ -376,7 +406,8 @@ async function syncPendingQuestions(instanceId: string): Promise<void> {
 
     // Remove any stale local requests missing from server.
     for (const entry of local) {
-      if (!remoteIds.has(entry.id)) {
+      // A question the Claude Code (Rust) agent asked is not OpenCode's to know about.
+      if (!remoteIds.has(entry.id) && getQuestionSource(instanceId, entry.id) !== "local") {
         removeQuestionFromQueue(instanceId, entry.id)
         removeQuestionV2(instanceId, entry.id)
       }
@@ -426,7 +457,8 @@ async function hydrateInstanceData(instanceId: string, options?: { force?: boole
     if (!instance?.client) return
 
     const secondaryResults = await Promise.allSettled([
-      fetchCommands(instanceId, instance.client),
+      // With Claude Code (Rust) on, slash commands come from its catalog instead.
+      localEngineEnabled() ? Promise.resolve() : fetchCommands(instanceId, instance.client),
       syncPendingPermissions(instanceId),
       syncPendingQuestions(instanceId),
     ])
@@ -528,15 +560,18 @@ async function disposeInstance(instanceId: string): Promise<boolean> {
   void (async function initializeWorkspaces() {
   try {
     let workspaces = await serverApi.fetchWorkspaces()
+    await ensurePreferencesLoaded().catch(() => undefined)
+    // Errored workspaces are kept when the local engine is on (they still work without OpenCode).
+    const keepErrored = localEngineEnabled()
 
-    for (const workspace of workspaces.filter((entry) => entry.status === "error")) {
+    for (const workspace of workspaces.filter((entry) => entry.status === "error" && !keepErrored)) {
       log.warn("Removing errored workspace on startup", { workspaceId: workspace.id, error: workspace.error })
       await serverApi.deleteWorkspace(workspace.id).catch((error) => {
         log.error("Failed to delete errored workspace", { workspaceId: workspace.id, error })
       })
     }
 
-    workspaces = workspaces.filter((entry) => entry.status !== "error")
+    workspaces = workspaces.filter((entry) => entry.status !== "error" || keepErrored)
 
     const byFolder = new Map<string, WorkspaceDescriptor>()
     for (const workspace of workspaces) {
@@ -729,6 +764,10 @@ async function createInstance(folder: string, _binaryPath?: string, projectName?
       return existing.id
     }
     if (existing?.status === "error") {
+      if (localEngineEnabled()) {
+        setActiveInstanceId(existing.id)
+        return existing.id
+      }
       stopInstance(existing.id)
     }
 
@@ -737,6 +776,20 @@ async function createInstance(folder: string, _binaryPath?: string, projectName?
     setActiveInstanceId(workspace.id)
     return workspace.id
   } catch (error) {
+    // OpenCode couldn't start (not installed, crashed). With the local engine
+    // on, open the workspace anyway: the server keeps it with status "error".
+    if (localEngineEnabled()) {
+      const target = normalizeInstanceFolderPath(folder)
+      const fallback = (await serverApi.fetchWorkspaces().catch(() => [] as WorkspaceDescriptor[])).find(
+        (workspace) => normalizeInstanceFolderPath(workspace.path) === target,
+      )
+      if (fallback) {
+        log.warn("OpenCode failed to start; opening workspace for the local engine", { folder, error })
+        upsertWorkspace(fallback, projectName)
+        setActiveInstanceId(fallback.id)
+        return fallback.id
+      }
+    }
     log.error("Failed to create workspace", error)
     throw error
   }
@@ -1235,6 +1288,12 @@ async function sendQuestionReply(
   requestId: string,
   answers: string[][],
 ): Promise<void> {
+  // Asked by the Claude Code (Rust) agent: CodeNomad's server passes the answer on to it.
+  if (getQuestionSource(instanceId, requestId) === "local") {
+    await serverApi.answerLocalQuestion(sessionId, requestId, { answers })
+    removeQuestionFromQueue(instanceId, requestId)
+    return
+  }
   const instance = instances().get(instanceId)
   if (!instance?.client) {
     throw new Error("Instance not ready")
@@ -1273,6 +1332,11 @@ async function sendQuestionReply(
 }
 
 async function sendQuestionReject(instanceId: string, sessionId: string, requestId: string): Promise<void> {
+  if (getQuestionSource(instanceId, requestId) === "local") {
+    await serverApi.answerLocalQuestion(sessionId, requestId, { dismissed: true })
+    removeQuestionFromQueue(instanceId, requestId)
+    return
+  }
   const instance = instances().get(instanceId)
   if (!instance?.client) {
     throw new Error("Instance not ready")
@@ -1315,6 +1379,14 @@ async function sendPermissionResponse(
   reply: PermissionReply,
   message?: string,
 ): Promise<void> {
+  // Asked by the Claude Code (Rust) agent: CodeNomad's server passes the reply on to it.
+  if (getPermissionSource(instanceId, requestId) === "local") {
+    await serverApi.answerLocalPermission(sessionId, requestId, reply)
+    markPermissionReplied(instanceId, requestId)
+    removePermissionFromQueue(instanceId, requestId)
+    removePermissionV2(instanceId, requestId)
+    return
+  }
   const instance = instances().get(instanceId)
   if (!instance?.client) {
     throw new Error("Instance not ready")
@@ -1448,6 +1520,7 @@ async function acknowledgeDisconnectedInstance(): Promise<void> {
 }
 
 export {
+  refreshEngineResources,
   instances,
   activeInstanceId,
   setActiveInstanceId,

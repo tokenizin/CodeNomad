@@ -10,7 +10,9 @@
       "packages/ui",
       "packages/electron-app",
       "packages/tauri-app",
-      "packages/opencode-plugin"
+      "packages/opencode-plugin",
+      "packages/api-types",
+      "packages/logic"
     ]
   },
   "scripts": {
@@ -26,6 +28,7 @@
     "bumpVersion": "node ./scripts/bump-version.js"
   },
   "dependencies": {
+    "@fastify/busboy": "^3.2.2",
     "7zip-bin": "^5.2.0",
     "caniuse-lite": "^1.0.30001805",
     "google-auth-library": "^10.5.0"

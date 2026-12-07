@@ -3,7 +3,7 @@
  *
  * Dispatches voice sessions to the correct backend based on engine selection:
  *   engine: 'openai'   → existing OpenAI Realtime path (no changes)
- *   engine: 'local'    → whisper-stt + local-tts + Ollama LLM
+ *   engine: 'local'    → whisper-stt + local-tts (Piper, or VoxCPM2 for `voxcpm-*` voices) + Ollama LLM
  *   engine: 'deepgram' → deepgram-realtime.ts
  *   engine: 'ornith'   → ornith-realtime.ts (31B-dense)
  *
@@ -28,6 +28,11 @@ import {
   removeOrnithSession,
 } from "./ornith-realtime"
 import {
+  createNomadWorksPmaSession,
+  VOICE_PMA_LLM_PROVIDER,
+  XAI_API_KEY,
+} from "./nomadworks-pma-realtime"
+import {
   createLocalSTTConnection,
   type LocalSTTConnection,
   type LocalSTTCallbacks,
@@ -39,13 +44,18 @@ import {
 } from "./whisper-stt"
 import {
   createLocalTTSConnection,
-  type LocalTTSConnection,
   type LocalTTSCallbacks,
 } from "./local-tts"
 import {
   pickPiperVoiceForLocale,
   resolvePiperModelAndSynthesis,
 } from "./piper-voice-catalog"
+import { createLocalTtsRouter, type LocalEngineDeps, type LocalTtsRouter } from "./local-tts-router"
+import {
+  createVoxCpmTTSConnection,
+  pickVoxCpmVoiceForLocale,
+  toSidecarVoiceId,
+} from "./voxcpm-tts"
 import {
   detectSpeechLanguage,
   planVoiceLocales,
@@ -58,7 +68,7 @@ import type { DeepgramVoiceId } from "./deepgram-speech"
 import { sanitizeAsrText, sanitizeSpeechText, stripThinkingContent, isFillerTranscript, VOICE_INSTRUCTIONS } from "./speech-sanitize"
 import type WebSocket from "ws"
 import {
-  onVoiceSessionEnd,
+  onVoiceSessionEnd as realOnVoiceSessionEnd,
   type VoiceSessionEndReason,
 } from "./voice-session-end"
 import { openVoiceAgentSession } from "./voice-session-start"
@@ -72,7 +82,12 @@ import {
 // ── Engine Types ───────────────────────────────────────────────────────
 
 /** Supported voice engine backends. */
-export type VoiceEngine = "openai" | "local" | "deepgram" | "ornith"
+export type VoiceEngine =
+  | "openai"
+  | "local"
+  | "deepgram"
+  | "ornith"
+  | "nomadworks-pma"
 
 /** Session lifecycle states. */
 export type VoiceSessionStatus =
@@ -157,6 +172,11 @@ export interface CreateVoiceSessionParams {
   locale?: "en" | "id" | "auto"
   /** Interpret mode: STT→EN for LLM, reply TTS in user language. */
   interpret?: boolean
+  /**
+   * Local-engine factories (Piper / VoxCPM2 / local STT). Defaults to the real ones;
+   * tests inject fakes so they never replace a module with bun's process-wide `mock.module`.
+   */
+  localEngines?: Partial<LocalEngineDeps>
 }
 
 // ── LLM Fallback Chain (Shared) ───────────────────────────────────────
@@ -471,6 +491,7 @@ function createOpenAISession(params: CreateVoiceSessionParams): VoiceSession {
     /* onError */ (err) => errorCb(new Error(err)),
     /* onReady */ () => emitStatus("connected"),
     /* onUserTranscript */ (text) => transcriptCb(text, true),
+    /* onUserTranscriptDelta */ (text) => transcriptCb(text, false),
     /* onResponseDone */ () => emitStatus("idle"),
     /* outputVoice */ (params.voice as RealtimeVoiceId) || undefined,
     userId,
@@ -566,6 +587,11 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
     locale = "en",
     interpret = false,
   } = params
+  const localEngines = params.localEngines ?? {}
+  // Injectable so tests can tear a session down without the wiki/recording writes.
+  // The call site keeps the `onVoiceSessionEnd({` shape: voice-engine-parity.test.ts
+  // asserts on it that every engine passes the same attribution fields.
+  const onVoiceSessionEnd = localEngines.onSessionEnd ?? realOnVoiceSessionEnd
 
   const voiceKey = localTtsVoice || voice
   const localePlan = planVoiceLocales({ locale, interpret })
@@ -618,9 +644,24 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
       ? "\n\nThe user speaks Indonesian. Reply in Bahasa Indonesia."
       : ""
   const systemPrompt = enrichedInstructions
-    ? VOICE_INSTRUCTIONS + "\n\n" + enrichedInstructions + interpretHint
+    ? VOICE_INSTRUCTIONS + "\n\n" + enrichedInstructions +
+      "\n\n# Voice Behavior\n" +
+      "- Keep responses concise and goal-oriented. The user speaks — do not ask them to perform or provide details when the agent can resolve autonomously.\n" +
+      "- After each response, add a one-line reasoning summary explaining why you answered that way, then suggest what the user most likely wants next.\n" +
+      "- Format:\n" +
+      "  <response>...your answer...</response>\n" +
+      "  <reasoning>Brief 1-line explanation of why this answer addresses their intent.</reasoning>\n" +
+      "  <followup>One concise suggestion for what they might want to do next.</followup>\n" +
+      "- Never call any tools during the reasoning or followup sections — those are plain text only.\n"
     : "You are Star World Assistant. Greet the user briefly and ask what they need." +
-      interpretHint
+      "\n\n# Voice Behavior\n" +
+      "- Keep responses concise and goal-oriented. The user speaks — do not ask them to perform or provide details when the agent can resolve autonomously.\n" +
+      "- After each response, add a one-line reasoning summary explaining why you answered that way, then suggest what the user most likely wants next.\n" +
+      "- Format:\n" +
+      "  <response>...your answer...</response>\n" +
+      "  <reasoning>Brief 1-line explanation of why this answer addresses their intent.</reasoning>\n" +
+      "  <followup>One concise suggestion for what they might want to do next.</followup>\n" +
+      "- Never call any tools during the reasoning or followup sections — those are plain text only.\n"
   conversation.push({
     role: "system",
     content: systemPrompt,
@@ -633,7 +674,9 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
     minBytes: 4800,
   })
 
-  // ── TTS (Piper) ──────────────────────────────────────────────────
+  // ── TTS (Piper, or VoxCPM2 with Piper fallback) ──────────────────
+  // A `voxcpm-<voice>` voice id selects the VoxCPM2 sidecar; anything else is Piper exactly as before.
+  const voxVoice = toSidecarVoiceId(voiceKey)
 
   const ttsCallbacks: LocalTTSCallbacks = {
     onAudio: (base64Chunk) => {
@@ -652,32 +695,42 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
     },
   }
 
-  const tts: LocalTTSConnection = createLocalTTSConnection(
-    { voice: piperResolved.model, synthesis: piperResolved.synthesis },
+  const tts: LocalTtsRouter = createLocalTtsRouter(
+    {
+      voxVoice,
+      piper: { voice: piperResolved.model, synthesis: piperResolved.synthesis },
+      createPiper: localEngines.createPiper ?? createLocalTTSConnection,
+      createVox: localEngines.createVox ?? createVoxCpmTTSConnection,
+    },
     ttsCallbacks,
   )
+  if (voxVoice) console.log(`${LOG_PREFIX} Local TTS backend: VoxCPM2 (voice ${voxVoice}), Piper fallback`)
 
   function speakLocalized(text: string, ttsLang: SpeechLang) {
+    // Piper voice/calibration: the speaking voice for Piper sessions, the fallback voice for VoxCPM2 sessions.
     const profile = pickPiperVoiceForLocale(
-      voiceKey || piperProfile.id,
+      voxVoice ? piperProfile.id : voiceKey || piperProfile.id,
       ttsLang,
     )
     const resolved = resolvePiperModelAndSynthesis(profile.id)
     tts.speak(text, {
-      voice: resolved.model,
-      ...resolved.synthesis,
+      piper: { voice: resolved.model, ...resolved.synthesis },
+      vox: voxVoice ? { voice: pickVoxCpmVoiceForLocale(voxVoice, ttsLang === "id" ? "id" : "en") } : undefined,
     })
     tts.flush()
   }
 
   // ── STT (whisper.cpp preferred, Python faster-whisper fallback) ──
 
-  /** Accumulate finals; commit only on utterance_end (avoids re-ASR spam). */
+  /** Accumulate finals; commit only on silence timeout (avoids re-ASR spam). */
   let pendingUtterance = ""
+  let silenceTimer: ReturnType<typeof setTimeout> | null = null
+  const SILENCE_TIMEOUT_MS = 4000
 
   function commitPendingUtterance() {
     const sanitized = sanitizeAsrText(pendingUtterance)
     pendingUtterance = ""
+    clearSilenceTimer()
     if (!sanitized.trim()) return
     if (isFillerTranscript(sanitized)) {
       console.log(`${LOG_PREFIX} Ignoring filler transcript:`, sanitized.slice(0, 40))
@@ -694,6 +747,24 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
     }
   }
 
+  function clearSilenceTimer() {
+    if (silenceTimer !== null) {
+      clearTimeout(silenceTimer)
+      silenceTimer = null
+    }
+  }
+
+  function resetSilenceTimer() {
+    clearSilenceTimer()
+    silenceTimer = setTimeout(() => {
+      silenceTimer = null
+      if (pendingUtterance.trim()) {
+        console.log(`${LOG_PREFIX} Silence timeout (${SILENCE_TIMEOUT_MS}ms), committing pending utterance`)
+        commitPendingUtterance()
+      }
+    }, SILENCE_TIMEOUT_MS)
+  }
+
   const sttCallbacks: LocalSTTCallbacks = {
     onTranscript: (text, isFinal) => {
       const sanitized = sanitizeAsrText(text)
@@ -702,13 +773,18 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
         // Keep latest final segment until silence ends the turn
         pendingUtterance = sanitized
         transcriptCb(sanitized, false)
+        // Reset silence timer on every final segment
+        resetSilenceTimer()
       } else {
         transcriptCb(sanitized, false)
+        // Partial results also reset the timer
+        resetSilenceTimer()
       }
     },
     onUtteranceEnd: () => {
       console.log(`${LOG_PREFIX} Utterance end for local session:`, sessionId)
-      commitPendingUtterance()
+      // Start/restart silence countdown; commit after 4s of no new speech
+      resetSilenceTimer()
     },
     onError: (err) => {
       console.error(`${LOG_PREFIX} Local STT error:`, err.message)
@@ -737,7 +813,7 @@ function createLocalSession(params: CreateVoiceSessionParams): VoiceSession {
     })
     console.log(`${LOG_PREFIX} Local STT backend: whisper.cpp`)
   } else {
-    stt = createLocalSTTConnection({
+    stt = (localEngines.createStt ?? createLocalSTTConnection)({
       language: localePlan.sttLanguage === null ? "auto" : localePlan.sttLanguage,
       model: localePlan.sttModel,
       ...sttCallbacks,
@@ -1167,6 +1243,7 @@ function createOrnithAdapter(params: CreateVoiceSessionParams): VoiceSession {
       interpret: Boolean(params.interpret),
       chatSessionId: params.chatSessionId,
       userId: params.userId,
+      localEngines: params.localEngines,
     },
   )
 
@@ -1257,6 +1334,9 @@ export async function createVoiceSession(
 
     case "ornith":
       return createOrnithAdapter(params)
+
+    case "nomadworks-pma":
+      return createNomadWorksPmaSession(params)
 
     default: {
       const _exhaustive: never = engine
@@ -1359,6 +1439,9 @@ export function isEngineAvailable(engine: VoiceEngine): boolean {
       // Local engines don't require API keys — they use on-device models.
       // Availability depends on the Python processes being installed.
       return true
+    case "nomadworks-pma":
+      // Composite adapter — available when the configured provider has credentials.
+      return VOICE_PMA_LLM_PROVIDER === "grok" ? !!XAI_API_KEY : true
     default:
       return false
   }

@@ -5,13 +5,14 @@ import {
   writeUseTauriNativeEventTransportPreference,
 } from "../lib/desktop-event-transport-preference"
 import { storage, type OwnerBucket } from "../lib/storage"
-import type { RemoteServerProfile } from "../../../server/src/api-types"
+import type { RemoteServerProfile } from '@codenomad/api-types'
 import {
   ensureInstanceConfigLoaded,
   getInstanceConfig,
   updateInstanceConfig as updateInstanceData,
 } from "./instance-config"
 import { getLogger } from "../lib/logger"
+import type { LocalEngineServerSettings } from "../lib/local-engine"
 import { loadSpeechCapabilities, resetSpeechCapabilities } from "./speech"
 
 const log = getLogger("actions")
@@ -36,7 +37,32 @@ export type ToolCallExpansionPresetSelection = ToolCallExpansionPreset | "custom
 export type ToolInputsVisibilityPreference = "hidden" | "collapsed" | "expanded"
 export type ListeningMode = "local" | "all"
 export type ServerLogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR"
-export type SpeechProviderPreference = "openai-compatible" | "deepgram"
+export type SpeechProviderPreference = "openai-compatible" | "deepgram" | "voxcpm"
+
+/** Transcription source for the VoxCPM2 provider (VoxCPM2 itself is text-to-speech only). */
+export type VoxCpmSttSource = "local" | "whisper" | "deepgram"
+
+/** "VoxCPM2 (Local TTS)" provider settings (server config speech.voxcpm). */
+export interface VoxCpmSpeechSettings {
+  baseUrl?: string
+  style?: string
+  quality?: string
+  speed?: number
+  instructions?: string
+  seed?: number
+  sttSource: VoxCpmSttSource
+  sttModel?: string
+  /** A sidecar key is saved in settings (otherwise it's found automatically). */
+  hasApiKey: boolean
+  /** A Deepgram key is saved for transcription. */
+  hasSttApiKey: boolean
+}
+
+/** Write-only fields: a string sets the secret, null clears it, absent keeps it. */
+export type VoxCpmSpeechSettingsUpdate = Partial<Omit<VoxCpmSpeechSettings, "hasApiKey" | "hasSttApiKey">> & {
+  apiKey?: string | null
+  sttApiKey?: string | null
+}
 export type SpeechPlaybackMode = "streaming" | "buffered"
 export type SpeechTtsFormat = "mp3" | "wav" | "opus" | "aac"
 
@@ -56,10 +82,12 @@ export interface SpeechSettings {
   ttsVoice: string
   playbackMode: SpeechPlaybackMode
   ttsFormat: SpeechTtsFormat
+  voxcpm: VoxCpmSpeechSettings
 }
 
-export type SpeechSettingsUpdate = Partial<Omit<SpeechSettings, "apiKey">> & {
+export type SpeechSettingsUpdate = Partial<Omit<SpeechSettings, "apiKey" | "voxcpm">> & {
   apiKey?: string | null
+  voxcpm?: VoxCpmSpeechSettingsUpdate
 }
 
 export interface UiSettings {
@@ -86,6 +114,13 @@ export interface UiSettings {
   osNotificationsAllowWhenVisible: boolean
   notifyOnNeedsInput: boolean
   notifyOnIdle: boolean
+
+  /** Route chat through Claude Code (Rust) — build-your-own-claude-code's agent — instead of OpenCode. */
+  useRustPlaygroundEngine: boolean
+  /** Persist Claude Code (Rust) transcripts to Neon + MinIO (playground/persistence). */
+  rustPlaygroundPersist: boolean
+  /** Agent for Claude Code (Rust) runs when a session uses an OpenCode built-in agent (e.g. product_manager). */
+  rustPlaygroundDefaultAgent: string
 }
 
 // Backwards-compatible alias for older imports.
@@ -118,6 +153,7 @@ interface ServerConfigBucket {
   secureEnvVars?: string[]
   opencodeBinary?: string
   speech?: Partial<SpeechSettings>
+  localEngine?: LocalEngineServerSettings
 }
 
 interface UiStateBucket {
@@ -174,6 +210,10 @@ const defaultUiSettings: UiSettings = {
   osNotificationsAllowWhenVisible: false,
   notifyOnNeedsInput: true,
   notifyOnIdle: true,
+
+  useRustPlaygroundEngine: false,
+  rustPlaygroundPersist: false,
+  rustPlaygroundDefaultAgent: "",
 }
 
 function normalizeExpansionPreference(value: unknown, fallback: ExpansionPreference): ExpansionPreference {
@@ -215,8 +255,19 @@ function normalizeToolCallExpansionDefaults(input: unknown, legacySettings: Part
   }
 }
 
+const defaultVoxCpmSettings: VoxCpmSpeechSettings = {
+  sttSource: "local",
+  hasApiKey: false,
+  hasSttApiKey: false,
+}
+
+/**
+ * VoxCPM2 on the Mac Studio by default: no cloud key needed (matches the server's default).
+ * `ttsModel`/`ttsVoice` stay the generic OpenAI values here — the voxcpm provider overrides
+ * them in `normalizeSpeechSettings` via `voxcpmDefaults`.
+ */
 const defaultSpeechSettings: SpeechSettings = {
-  provider: "openai-compatible",
+  provider: "voxcpm",
   hasApiKey: false,
   baseUrl: undefined,
   sttModel: "gpt-4o-transcribe",
@@ -224,6 +275,35 @@ const defaultSpeechSettings: SpeechSettings = {
   ttsVoice: "marin",
   playbackMode: "streaming",
   ttsFormat: "mp3",
+  voxcpm: defaultVoxCpmSettings,
+}
+
+function normalizeVoxCpmSettings(input: unknown): VoxCpmSpeechSettings {
+  const v = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined)
+  const speed = typeof v.speed === "number" && v.speed >= 0.25 && v.speed <= 4 ? v.speed : undefined
+  const seed = typeof v.seed === "number" && Number.isInteger(v.seed) ? v.seed : undefined
+  return {
+    baseUrl: text(v.baseUrl),
+    style: text(v.style),
+    quality: text(v.quality),
+    speed,
+    instructions: text(v.instructions),
+    seed,
+    sttSource: v.sttSource === "whisper" || v.sttSource === "deepgram" ? v.sttSource : "local",
+    sttModel: text(v.sttModel),
+    hasApiKey: v.hasApiKey === true || Boolean(text(v.apiKey)),
+    hasSttApiKey: v.hasSttApiKey === true || Boolean(text(v.sttApiKey)),
+  }
+}
+
+/**
+ * A fresh install (nothing saved yet) starts on Claude Code (Rust): without it a workspace whose OpenCode cannot start is unusable
+ * ("Workspace instance failed"), with it the sessions run through CodeNomad. An install that already has saved settings but never
+ * chose keeps what it had (OpenCode); choosing either way is saved and then always wins.
+ */
+export function defaultUseRustPlaygroundEngine(saved: Partial<UiSettings> | null | undefined): boolean {
+  return !saved || Object.keys(saved).length === 0
 }
 
 function normalizeUiSettings(input?: Partial<UiSettings> | null): UiSettings {
@@ -256,6 +336,12 @@ function normalizeUiSettings(input?: Partial<UiSettings> | null): UiSettings {
       sanitized.osNotificationsAllowWhenVisible ?? defaultUiSettings.osNotificationsAllowWhenVisible,
     notifyOnNeedsInput: sanitized.notifyOnNeedsInput ?? defaultUiSettings.notifyOnNeedsInput,
     notifyOnIdle: sanitized.notifyOnIdle ?? defaultUiSettings.notifyOnIdle,
+    useRustPlaygroundEngine: sanitized.useRustPlaygroundEngine ?? defaultUseRustPlaygroundEngine(input),
+    rustPlaygroundPersist: sanitized.rustPlaygroundPersist ?? defaultUiSettings.rustPlaygroundPersist,
+    rustPlaygroundDefaultAgent:
+      typeof sanitized.rustPlaygroundDefaultAgent === "string"
+        ? sanitized.rustPlaygroundDefaultAgent
+        : defaultUiSettings.rustPlaygroundDefaultAgent,
   }
 }
 
@@ -271,7 +357,7 @@ function normalizeRecord(value: unknown): Record<string, string> {
 function normalizeSpeechSettings(input?: Partial<SpeechSettings> | null): SpeechSettings {
   const sanitized = input ?? {}
   const provider: SpeechProviderPreference =
-    sanitized.provider === "deepgram" || sanitized.provider === "openai-compatible"
+    sanitized.provider === "deepgram" || sanitized.provider === "openai-compatible" || sanitized.provider === "voxcpm"
       ? sanitized.provider
       : defaultSpeechSettings.provider
   const deepgramDefaults =
@@ -284,26 +370,40 @@ function normalizeSpeechSettings(input?: Partial<SpeechSettings> | null): Speech
         }
       : null
 
+  const voxcpmDefaults =
+    provider === "voxcpm"
+      ? {
+          sttModel: "sherpa-onnx",
+          ttsModel: "voxcpm-2",
+          ttsVoice: "",
+          baseUrl: process.env.VOXCPM_SIDECAR_URL ?? "http://127.0.0.1:9972",
+        }
+      : null
+
   return {
     provider,
-    apiKey: typeof sanitized.apiKey === "string" && sanitized.apiKey.trim() ? sanitized.apiKey.trim() : undefined,
-    hasApiKey: sanitized.hasApiKey === true || (typeof sanitized.apiKey === "string" && sanitized.apiKey.trim().length > 0),
+    apiKey:
+      typeof sanitized.apiKey === "string" && sanitized.apiKey.trim()
+        ? sanitized.apiKey.trim()
+        : undefined,
+    hasApiKey:
+      sanitized.hasApiKey === true || (typeof sanitized.apiKey === "string" && sanitized.apiKey.trim().length > 0),
     baseUrl:
       typeof sanitized.baseUrl === "string" && sanitized.baseUrl.trim()
         ? sanitized.baseUrl.trim()
-        : deepgramDefaults?.baseUrl ?? defaultSpeechSettings.baseUrl,
+        : voxcpmDefaults?.baseUrl ?? deepgramDefaults?.baseUrl ?? defaultSpeechSettings.baseUrl,
     sttModel:
       typeof sanitized.sttModel === "string" && sanitized.sttModel.trim()
         ? sanitized.sttModel.trim()
-        : deepgramDefaults?.sttModel ?? defaultSpeechSettings.sttModel,
+        : voxcpmDefaults?.sttModel ?? deepgramDefaults?.sttModel ?? defaultSpeechSettings.sttModel,
     ttsModel:
       typeof sanitized.ttsModel === "string" && sanitized.ttsModel.trim()
         ? sanitized.ttsModel.trim()
-        : deepgramDefaults?.ttsModel ?? defaultSpeechSettings.ttsModel,
+        : voxcpmDefaults?.ttsModel ?? deepgramDefaults?.ttsModel ?? defaultSpeechSettings.ttsModel,
     ttsVoice:
       typeof sanitized.ttsVoice === "string" && sanitized.ttsVoice.trim()
         ? sanitized.ttsVoice.trim()
-        : deepgramDefaults?.ttsVoice ?? defaultSpeechSettings.ttsVoice,
+        : (voxcpmDefaults?.ttsVoice !== undefined ? voxcpmDefaults.ttsVoice : undefined) ?? deepgramDefaults?.ttsVoice ?? defaultSpeechSettings.ttsVoice,
     playbackMode:
       sanitized.playbackMode === "buffered" || sanitized.playbackMode === "streaming"
         ? sanitized.playbackMode
@@ -312,9 +412,9 @@ function normalizeSpeechSettings(input?: Partial<SpeechSettings> | null): Speech
       sanitized.ttsFormat === "wav" || sanitized.ttsFormat === "opus" || sanitized.ttsFormat === "aac" || sanitized.ttsFormat === "mp3"
         ? sanitized.ttsFormat
         : defaultSpeechSettings.ttsFormat,
+    voxcpm: normalizeVoxCpmSettings(sanitized.voxcpm),
   }
 }
-
 function cloneArray<T>(value: unknown, mapper: (item: any) => T | null): T[] {
   if (!Array.isArray(value)) return []
   const out: T[] = []
@@ -558,9 +658,45 @@ async function patchStateOwner(owner: string, patch: unknown) {
   if (owner === "ui") setUiStateBucket(updated as any)
 }
 
+function toggleUseRustPlaygroundEngine() {
+  updateUiSettings({ useRustPlaygroundEngine: !preferences().useRustPlaygroundEngine })
+}
+
+function setRustPlaygroundPersist(enabled: boolean) {
+  updateUiSettings({ rustPlaygroundPersist: enabled })
+}
+
+function setRustPlaygroundDefaultAgent(agent: string) {
+  updateUiSettings({ rustPlaygroundDefaultAgent: agent.trim() })
+}
+
+const localEngineServerSettings = createMemo<LocalEngineServerSettings>(() => {
+  const value = serverConfigBucket().localEngine
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {}
+})
+
+/** Saves local-engine server settings. Empty strings clear a field. */
+async function updateLocalEngineServerSettings(patch: Partial<Record<keyof LocalEngineServerSettings, string | string[]>>) {
+  const next: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(patch)) {
+    if (Array.isArray(value)) {
+      const cleaned = value.map((v) => v.trim()).filter(Boolean)
+      next[key] = cleaned.length ? cleaned : null
+    } else {
+      next[key] = typeof value === "string" && value.trim() ? value.trim() : null
+    }
+  }
+  await patchConfigOwner("server", { localEngine: next })
+}
+
 function updateUiSettings(updates: Partial<UiSettings>) {
   const current = uiConfigBucket()
-  const nextSettings = normalizeUiSettings({ ...(current.settings ?? {}), ...updates })
+  // The first save on a fresh install must not turn the (default) engine choice off: carry the resolved value forward.
+  const nextSettings = normalizeUiSettings({
+    useRustPlaygroundEngine: uiSettings().useRustPlaygroundEngine,
+    ...(current.settings ?? {}),
+    ...updates,
+  })
   const patch = { settings: nextSettings }
   void patchConfigOwner("ui", patch).catch((error) => log.error("Failed to patch ui settings", error))
 }
@@ -649,15 +785,32 @@ function updateLogLevel(level: ServerLogLevel): void {
 
 async function updateSpeechSettings(updates: SpeechSettingsUpdate): Promise<void> {
   const apiKeyPatch = updates.apiKey
-  const { apiKey: _apiKey, ...restUpdates } = updates
+  const { apiKey: _apiKey, voxcpm: voxcpmUpdates, ...restUpdates } = updates
   const next = normalizeSpeechSettings({
     ...serverSettings().speech,
     ...restUpdates,
     ...(apiKeyPatch === null ? {} : { apiKey: apiKeyPatch }),
   })
-  const { hasApiKey: _hasApiKey, ...persistedSpeech } = next
+  const { hasApiKey: _hasApiKey, voxcpm: currentVoxCpm, ...persistedSpeech } = next
+  // VoxCPM2: merge the update; secrets are sent only when set or cleared.
+  const { apiKey: voxKey, sttApiKey: voxSttKey, ...voxRest } = voxcpmUpdates ?? {}
+  const { hasApiKey: _vh, hasSttApiKey: _vs, ...voxPersisted } = normalizeVoxCpmSettings({ ...currentVoxCpm, ...voxRest })
+  const voxcpm: Record<string, unknown> = {
+    ...voxPersisted,
+    ...(voxKey !== undefined ? { apiKey: voxKey } : {}),
+    ...(voxSttKey !== undefined ? { sttApiKey: voxSttKey } : {}),
+  }
+  // A field emptied in the form is cleared on the server (merge patch: null deletes).
+  // Only for fields that are saved now; a null for an absent key would be stored as null.
+  for (const field of ["baseUrl", "style", "quality", "speed", "instructions", "seed", "sttModel"] as const) {
+    if (voxcpm[field] === undefined) {
+      delete voxcpm[field]
+      if (voxcpmUpdates && field in voxcpmUpdates && currentVoxCpm[field] !== undefined) voxcpm[field] = null
+    }
+  }
   const patch = {
     ...persistedSpeech,
+    voxcpm,
     ...(apiKeyPatch === null ? { apiKey: null } : {}),
   }
   try {
@@ -1050,7 +1203,13 @@ export function useConfig(): ConfigContextValue {
   return context
 }
 
+/** Resolves once settings have loaded from the server (or failed to). */
+function ensurePreferencesLoaded(): Promise<void> {
+  return ensureLoaded()
+}
+
 export {
+  ensurePreferencesLoaded,
   preferences,
   useTauriNativeEventTransport,
   setUseTauriNativeEventTransport,
@@ -1088,6 +1247,11 @@ export {
   toggleAutoCleanupBlankSessions,
   togglePromptSubmitOnEnter,
   toggleShowPromptVoiceInput,
+  toggleUseRustPlaygroundEngine,
+  setRustPlaygroundPersist,
+  setRustPlaygroundDefaultAgent,
+  localEngineServerSettings,
+  updateLocalEngineServerSettings,
   setDiffViewMode,
   setToolOutputExpansion,
   setDiagnosticsExpansion,

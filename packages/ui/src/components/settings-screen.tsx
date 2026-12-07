@@ -1,6 +1,6 @@
 import { Dialog } from "@kobalte/core/dialog"
 import { Select } from "@kobalte/core/select"
-import { Settings, Bell, ChevronDown, FileCog, Info, MonitorUp, Paintbrush, Terminal, Volume2, Globe, X } from "lucide-solid"
+import { Settings, Bell, ChevronDown, Cpu, FileCog, Info, MonitorUp, Paintbrush, Terminal, Volume2, Globe, X } from "lucide-solid"
 import { createMemo, For, type Component } from "solid-js"
 import { useI18n } from "../lib/i18n"
 import {
@@ -14,10 +14,12 @@ import { AppearanceSettingsSection } from "./settings/appearance-settings-sectio
 import { InfoSettingsSection } from "./settings/info-settings-section"
 import { NotificationsSettingsSection } from "./settings/notifications-settings-section"
 import { OpenCodeSettingsSection } from "./settings/opencode-settings-section"
+import { PlaygroundRustSettingsSection } from "./settings/playground-rust-settings-section"
 import { ConfigFilesSettingsSection } from "./settings/config-files-settings-section"
 import { RemoteAccessSettingsSection } from "./settings/remote-access-settings-section"
 import { SpeechSettingsSection } from "./settings/speech-settings-section"
 import { SideCarsSettingsSection } from "./settings/sidecars-settings-section"
+import { ModelSyncSettingsSection } from "./settings/model-sync-settings-section"
 import { canOpenRemoteWindows } from "../lib/runtime-env"
 import { confirmSettingsDiscard } from "../stores/settings-dirty-guard"
 
@@ -37,8 +39,10 @@ export const SettingsScreen: Component = () => {
       { id: "speech", icon: Volume2, label: t("settings.nav.speech") },
       { id: "sidecars", icon: Globe, label: t("settings.nav.sidecars") },
       { id: "opencode", icon: Terminal, label: t("settings.nav.opencode") },
+      { id: "playground-rust", icon: Cpu, label: t("settings.nav.playgroundRust") },
       { id: "config-files", icon: FileCog, label: t("settings.nav.configFiles") },
       { id: "info", icon: Info, label: t("settings.nav.info") },
+      { id: "model-sync", icon: Cpu, label: t("settings.nav.modelSync") },
     ]
 
     if (canOpenRemoteWindows()) {
@@ -60,8 +64,12 @@ export const SettingsScreen: Component = () => {
         return <SpeechSettingsSection />
       case "sidecars":
         return <SideCarsSettingsSection />
+      case "model-sync":
+        return <ModelSyncSettingsSection />
       case "opencode":
         return <OpenCodeSettingsSection />
+      case "playground-rust":
+        return <PlaygroundRustSettingsSection />
       case "config-files":
         return <ConfigFilesSettingsSection />
       case "info":

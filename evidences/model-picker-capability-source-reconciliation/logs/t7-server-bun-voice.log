@@ -1,0 +1,12 @@
+=== bun: default server test (voice-chat-union) ===
+bun test v1.3.14 (0d9b296a)
+
+__tests__/voice-chat-union.test.ts:
+[speech-sanitize] Using hardcoded VOICE_INSTRUCTIONS fallback (13565 chars)
+[tokidapp] no active Realtime session for injection, falling through to routeMessage
+
+ 11 pass
+ 0 fail
+ 26 expect() calls
+Ran 11 tests across 1 file. [1.60s]
+BUN_VOICE_EXIT=0

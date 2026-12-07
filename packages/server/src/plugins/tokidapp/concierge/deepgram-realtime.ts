@@ -51,6 +51,7 @@ import {
   runTypeCheck,
   gitBranchAction,
   queryKnowledgeBase,
+  queryChatKnowledgeBase,
   getArchitectureDigest,
   getSepoliaDeployments,
   visionAnalyze,
@@ -112,7 +113,7 @@ const FAST_FALLBACK_TIMEOUT = parseInt(process.env.FAST_FALLBACK_TIMEOUT || "100
 const CLOUD_FALLBACK_TIMEOUT = parseInt(process.env.CLOUD_FALLBACK_TIMEOUT || "10000", 10)
 
 const WORKSPACE_ROOT = process.env.CLI_WORKSPACE_ROOT || process.cwd()
-const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://star-worlds.vercel.app"
+const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://tokenizin.com"
 
 /** Default voice for Deepgram Aura-2 TTS. */
 const DEFAULT_VOICE: DeepgramVoiceId = "aura-asteria-en"
@@ -166,6 +167,20 @@ const tools = [
         domain: { type: "string" as const, description: "Filter by domain" },
         category: { type: "string" as const, description: "Filter by category" },
       },
+    },
+  },
+  {
+    type: "function" as const,
+    name: "query_chat_knowledge_base",
+    description: "Query the chat-derived knowledge base for facts, links, and conversations extracted from WhatsApp/TokiDAPP chats.",
+    parameters: {
+      type: "object" as const,
+      properties: {
+        query: { type: "string" as const, description: "Free-text semantic search query" },
+        collection: { type: "string" as const, description: "Optional collection name to narrow the search" },
+        topK: { type: "number" as const, description: "Maximum number of results (default 8)" },
+      },
+      required: ["query"],
     },
   },
   {
@@ -423,6 +438,10 @@ async function executeTool(
       case "query_knowledge_base": {
         const { query = "", domain, category } = JSON.parse(argsStr)
         return await queryKnowledgeBase(query, domain, category)
+      }
+      case "query_chat_knowledge_base": {
+        const { query = "", collection, topK } = JSON.parse(argsStr)
+        return await queryChatKnowledgeBase(query, collection, topK)
       }
       case "get_sepolia_deployments":
         return await getSepoliaDeployments()
@@ -1004,6 +1023,12 @@ export interface DeepgramSession {
   enrichedInstructions?: string
   /** TokiDAPPAgentSession row opened at connect, closed at teardown. */
   agentSessionId?: string
+  /**
+   * Pending silence-commit timer for the STT utterance buffer.
+   * Lives on the session so `finishDeepgramSession` can cancel it —
+   * otherwise a timer can fire after teardown and commit a dead utterance.
+   */
+  silenceTimer?: ReturnType<typeof setTimeout> | null
 }
 
 const sessions = new Map<string, DeepgramSession>()
@@ -1018,9 +1043,21 @@ const voiceGreetingPlayedForChatSession = new Set<string>()
  * speech-sanitize.ts but adapted for chat/completions format.
  */
 function buildSystemPrompt(enrichedInstructions?: string): string {
+  const voiceBehaviorSection = `
+# Voice Behavior
+- Keep responses concise and goal-oriented. The user speaks — do not ask them to perform or provide details when the agent can resolve autonomously.
+- After each response, add a one-line reasoning summary explaining why you answered that way, then suggest what the user most likely wants next.
+- Format:
+  <response>...your answer...</response>
+  <reasoning>Brief 1-line explanation of why this answer addresses their intent.</reasoning>
+  <followup>One concise suggestion for what they might want to do next.</followup>
+- If you used a tool, the reasoning should reference the tool call; the followup should suggest the next logical step.
+- Never call any tools during the reasoning or followup sections — those are plain text only.
+`
+
   const base = enrichedInstructions
-    ? VOICE_INSTRUCTIONS + "\n\n" + enrichedInstructions
-    : VOICE_INSTRUCTIONS
+    ? VOICE_INSTRUCTIONS + "\n\n" + enrichedInstructions + "\n\n" + voiceBehaviorSection
+    : VOICE_INSTRUCTIONS + "\n\n" + voiceBehaviorSection
 
   return base + "\n\n# Tool Call Format\n" +
     "When you need to use a tool, respond with a JSON tool_call in your message. " +
@@ -1162,6 +1199,51 @@ export async function createDeepgramSession(
   const greetKey = (chatSessionId || "").trim() || sessionId
 
   // Create Deepgram STT connection
+  let pendingDeepgramUtterance = ""
+  const DEEPGRAM_SILENCE_TIMEOUT_MS = 4000
+
+  function commitDeepgramUtterance() {
+    const sanitized = sanitizeAsrText(pendingDeepgramUtterance)
+    pendingDeepgramUtterance = ""
+    if (session.silenceTimer != null) {
+      clearTimeout(session.silenceTimer)
+      session.silenceTimer = null
+    }
+    if (!sanitized.trim()) return
+
+    console.log("[deepgram-realtime] Silence-committed transcript:", sanitized.slice(0, 120))
+    onUserTranscript?.(sanitized)
+    session.transcript.push(`[user] ${sanitized}`)
+    session.conversation.push({
+      role: "user",
+      content: sanitized,
+      timestamp: Date.now(),
+    })
+
+    if (session.chatSessionId) {
+      const msgId = `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+      createMessage({ id: msgId, sessionId: session.chatSessionId!, role: "user", content: sanitized }).catch((err) => {
+        console.error("[deepgram-realtime] Failed to persist user transcript:", err.message)
+      })
+    }
+
+    processUserMessage(session, sanitized, onAudioDelta, onTextDelta, onError, onResponseDone)
+  }
+
+  function resetDeepgramSilenceTimer() {
+    if (session.silenceTimer != null) {
+      clearTimeout(session.silenceTimer)
+      session.silenceTimer = null
+    }
+    session.silenceTimer = setTimeout(() => {
+      session.silenceTimer = null
+      if (pendingDeepgramUtterance.trim()) {
+        console.log(`[deepgram-realtime] Silence timeout (${DEEPGRAM_SILENCE_TIMEOUT_MS}ms), committing pending utterance`)
+        commitDeepgramUtterance()
+      }
+    }, DEEPGRAM_SILENCE_TIMEOUT_MS)
+  }
+
   const stt = createDeepgramSTTConnection({
     onTranscript: (text, isFinal) => {
       if (!isFinal) return // Only process final transcripts
@@ -1169,9 +1251,12 @@ export async function createDeepgramSession(
       const sanitized = sanitizeAsrText(text)
       if (!sanitized.trim()) return
 
-      console.log("[deepgram-realtime] User transcript:", sanitized.slice(0, 120))
+      // Buffer the latest final transcript and reset silence timer
+      pendingDeepgramUtterance = sanitized
+      resetDeepgramSilenceTimer()
 
-      // Notify callbacks
+      console.log("[deepgram-realtime] User transcript:", sanitized.slice(0, 120))
+      // Notify callbacks with partial/final status
       onUserTranscript?.(sanitized)
       session.transcript.push(`[user] ${sanitized}`)
 
@@ -1190,11 +1275,12 @@ export async function createDeepgramSession(
         })
       }
 
-      // Process through LLM (non-blocking)
-      processUserMessage(session, sanitized, onAudioDelta, onTextDelta, onError, onResponseDone)
+      // Do NOT process through LLM yet — wait for silence timeout
     },
     onUtteranceEnd: () => {
       console.log("[deepgram-realtime] Utterance end for session:", sessionId)
+      // Start/restart silence countdown; commit after 4s of no new speech
+      resetDeepgramSilenceTimer()
     },
     onError: (err) => {
       console.error("[deepgram-realtime] STT error:", err.message)
@@ -1676,6 +1762,10 @@ function finishDeepgramSession(
   })
 
   session.connected = false
+  if (session.silenceTimer != null) {
+    clearTimeout(session.silenceTimer)
+    session.silenceTimer = null
+  }
   try {
     session.stt.close()
   } catch {

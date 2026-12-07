@@ -28,6 +28,7 @@ import {
   runTypeCheck,
   gitBranchAction,
   queryKnowledgeBase,
+  queryChatKnowledgeBase,
   getArchitectureDigest,
   getSepoliaDeployments,
   visionAnalyze,
@@ -68,6 +69,7 @@ import { parseInput, resolveActions, formatParseSummary } from "./commands-route
 import { buildLifecycleDAG, executeDAG } from "../orchestrator/dag-engine"
 import { apiPost } from "../orchestrator/starguard-client"
 import { checkAgentReputation } from "./reputation-checker"
+import { isMcpToolName, callMcpToolDispatch, getMcpToolDefinitions } from "./mcp-tools-helper"
 import type { DAGNode, DAGDefinition, ExecutionCallbacks } from "../orchestrator/types"
 import { getTokidappSocket, tokidappSessionId, getUserIdFromSessionId } from "../../../server/ws-socket-registry"
 
@@ -133,8 +135,55 @@ const REALTIME_VAD_SILENCE_DURATION_MS = (() => {
   return Number.isFinite(val) && val > 0 ? val : 500
 })()
 
+/**
+ * Input noise reduction applied by OpenAI before VAD and transcription.
+ * Default `far_field` (laptop / phone mic at a distance); `near_field` for
+ * headsets, `off` to disable. Override with OPENAI_REALTIME_NOISE_REDUCTION.
+ *
+ * This is where noise is handled. Clients must send every mic frame, silence
+ * included: server VAD ends a turn by hearing silence, so a client-side noise
+ * gate stops turns from ever ending.
+ */
+export function resolveRealtimeNoiseReduction(
+  raw: string | undefined = process.env.OPENAI_REALTIME_NOISE_REDUCTION,
+): { type: "far_field" | "near_field" } | null {
+  const value = raw?.trim().toLowerCase()
+  if (value === "off" || value === "none") return null
+  if (value === "near_field") return { type: "near_field" }
+  return { type: "far_field" }
+}
+
+/**
+ * Transcription language (ISO-639-1) for a client locale. `auto`, unknown or
+ * missing values return undefined so the model detects the language itself.
+ */
+export function resolveTranscriptionLanguage(locale: unknown): "en" | "id" | undefined {
+  return locale === "en" || locale === "id" ? locale : undefined
+}
+
+/** `audio.input` block of the Realtime `session.update`. */
+export function buildRealtimeInputAudioConfig(opts: { transcriptionLanguage?: string } = {}) {
+  const noiseReduction = resolveRealtimeNoiseReduction()
+  return {
+    format: { type: "audio/pcm", rate: 24000 },
+    transcription: {
+      model: "gpt-4o-mini-transcribe",
+      ...(opts.transcriptionLanguage ? { language: opts.transcriptionLanguage } : {}),
+    },
+    ...(noiseReduction ? { noise_reduction: noiseReduction } : {}),
+    // Server-side VAD for continuous voice — auto-detects when user stops speaking.
+    // Calibrate via OPENAI_REALTIME_VAD_* env vars (threshold, prefix_padding_ms, silence_duration_ms).
+    turn_detection: {
+      type: "server_vad",
+      threshold: REALTIME_VAD_THRESHOLD,
+      prefix_padding_ms: REALTIME_VAD_PREFIX_PADDING_MS,
+      silence_duration_ms: REALTIME_VAD_SILENCE_DURATION_MS,
+    },
+  }
+}
+
 const WORKSPACE_ROOT = process.env.CLI_WORKSPACE_ROOT || process.cwd()
-const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://star-worlds.vercel.app"
+const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://tokenizin.com"
 
 interface RealtimeSession {
   ws: WebSocket
@@ -552,6 +601,20 @@ const tools = [
   },
   {
     type: "function",
+    name: "query_chat_knowledge_base",
+    description: "Query the chat-derived knowledge base for facts, links, and conversations extracted from WhatsApp/TokiDAPP chats. Use this for operational knowledge (venues, merchants, bookings, contacts) that may not be in the architecture KB.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Free-text semantic search query" },
+        collection: { type: "string", description: "Optional collection name to narrow the search" },
+        topK: { type: "number", description: "Maximum number of results (default 8)" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    type: "function",
     name: "get_sepolia_deployments",
     description: "Get all known Sepolia testnet contract addresses for the StarCARD ecosystem (DynamicSplitter, StarBridge, STARX token, etc.).",
     parameters: {
@@ -575,6 +638,19 @@ const tools = [
     parameters: {
       type: "object",
       properties: {},
+    },
+  },
+  {
+    type: "function",
+    name: "get_project_state",
+    description: "Get a comprehensive, always-current snapshot of the project state including git status, active tasks, architecture health, documentation status, and deployment state. Call this at the start of any session that needs project context, or when the user asks about current status, recent changes, or what we're working on. Use scope='full' for a complete overview, or narrow to 'git', 'tasks', 'architecture', 'docs', or 'deployments' for specific areas.",
+    parameters: {
+      type: "object",
+      properties: {
+        scope: { type: "string", description: "Area to query: 'full' (default), 'git', 'tasks', 'architecture', 'docs', or 'deployments'", enum: ["full", "git", "tasks", "architecture", "docs", "deployments"] },
+        detail: { type: "string", description: "Level of detail: 'summary' (default) or 'detailed'", enum: ["summary", "detailed"] },
+      },
+      required: [],
     },
   },
   {
@@ -693,7 +769,7 @@ const tools = [
     parameters: {
       type: "object",
       properties: {
-        url: { type: "string", description: "URL to audit (e.g. https://star-worlds.vercel.app or localhost:3000)" },
+        url: { type: "string", description: "URL to audit (e.g. https://tokenizin.com or localhost:3000)" },
       },
       required: ["url"],
     },
@@ -1035,6 +1111,11 @@ export async function executeTool(
         return await queryKnowledgeBase(query, domain, category)
       }
 
+      case "query_chat_knowledge_base": {
+        const { query = "", collection, topK } = JSON.parse(argsStr)
+        return await queryChatKnowledgeBase(query, collection, topK)
+      }
+
       case "get_sepolia_deployments": {
         return await getSepoliaDeployments()
       }
@@ -1045,6 +1126,46 @@ export async function executeTool(
 
       case "git_status": {
         return await gitStatus(config.workspaceRoot)
+      }
+
+      case "get_project_state": {
+        const { scope = "full", detail = "summary" } = JSON.parse(argsStr)
+        const baseUrl = config.starguardBase || "https://tokenizin.com"
+        const isLocal = baseUrl.includes("localhost") || baseUrl.includes("127.0.0.1")
+        const apiBase = isLocal ? "http://localhost:3000" : baseUrl
+        try {
+          const res = await fetch(`${apiBase}/api/project-state?scope=${scope}&detail=${detail}`, {
+            signal: AbortSignal.timeout(8000),
+          })
+          if (!res.ok) {
+            // Fallback: read project state directly from filesystem
+            const { execSync } = await import("child_process")
+            const cwd = config.workspaceRoot
+            const branch = execSync("git branch --show-current", { cwd, encoding: "utf-8" }).trim()
+            const lastCommit = execSync('git log -1 --format="%h %s"', { cwd, encoding: "utf-8" }).trim()
+            return `Project state (filesystem fallback):\nBranch: ${branch}\nLast commit: ${lastCommit}\nNote: API at ${apiBase} returned ${res.status}.`
+          }
+          const data = await res.json()
+          // Format for the assistant
+          const parts: string[] = []
+          if (data.git) parts.push(`Git: ${data.git.branch} — ${data.git.status} | Last: ${data.git.lastCommit}`)
+          if (data.tasks) parts.push(`Tasks: ${data.tasks.active} active, ${data.tasks.done} done, ${data.tasks.blocked} blocked`)
+          if (data.architecture) parts.push(`Architecture: ${data.architecture.entities} entities, ${data.architecture.health}`)
+          if (data.deployments) parts.push(`Deploy: ${data.deployments.environment} (${data.deployments.status})`)
+          if (data.docs) parts.push(`Docs: ${data.docs.scrCount} SCRs, vault ${data.docs.vaultHealth}`)
+          return parts.join("\n") || "Project state retrieved (empty)."
+        } catch (err) {
+          // Final fallback: read from filesystem
+          try {
+            const { execSync } = await import("child_process")
+            const cwd = config.workspaceRoot
+            const branch = execSync("git branch --show-current", { cwd, encoding: "utf-8" }).trim()
+            const lastCommit = execSync('git log -1 --format="%h %s"', { cwd, encoding: "utf-8" }).trim()
+            return `Project state (fallback):\nBranch: ${branch}\nLast commit: ${lastCommit}`
+          } catch {
+            return `Unable to retrieve project state: ${(err as Error).message}`
+          }
+        }
       }
 
       case "generate_feature": {
@@ -1500,6 +1621,15 @@ export async function executeTool(
       }
 
       default:
+        // Delegate MCP-prefixed tools (mcp__<server>__<tool>) to the MCP dispatch layer
+        if (isMcpToolName(name)) {
+          try {
+            const params = argsStr ? JSON.parse(argsStr) : {}
+            return await callMcpToolDispatch(name, params, config.workspaceRoot)
+          } catch (mcpErr) {
+            return `MCP tool error: ${(mcpErr as Error).message}`
+          }
+        }
         return `Unknown tool: ${name}`
     }
   } catch (err) {
@@ -1542,6 +1672,7 @@ export function createRealtimeSession(
   onError: (error: string) => void,
   onReady?: () => void,
   onUserTranscript?: (text: string) => void,
+  onUserTranscriptDelta?: (text: string) => void,
   onResponseDone?: () => void,
   outputVoice: RealtimeVoiceId = normalizeRealtimeVoice(undefined),
   userId?: string,
@@ -1552,6 +1683,8 @@ export function createRealtimeSession(
   chatSessionId?: string,
   /** Send a message to the frontend client WebSocket (not the OpenAI WS). */
   sendToClient?: (msg: string) => void,
+  /** ISO-639-1 language the user speaks; omit to let the model detect it. */
+  transcriptionLanguage?: string,
 ): RealtimeSession {
   console.log("[openai-realtime] createRealtimeSession sessionId:", sessionId, "hasKey:", !!OPENAI_API_KEY, "keyPrefix:", OPENAI_API_KEY ? OPENAI_API_KEY.substring(0, 8) + "..." : "none")
   if (!OPENAI_API_KEY) {
@@ -1580,6 +1713,17 @@ export function createRealtimeSession(
       connectedAt: Date.now(),
     }
   }
+
+  // ── MCP Tool Discovery (async, non-blocking) ──────────────
+  // Discover MCP tools in the background. They'll be added to the session
+  // before the WS connection is established. Discovery is cached per session.
+  // Fall back to process.cwd() — readMcpConfig returns {} if opencode.json
+  // is not found at that path, so discovery degrades gracefully.
+  const mcpWorkspaceRoot = process.cwd()
+  const mcpToolsPromise = getMcpToolDefinitions(sessionId, mcpWorkspaceRoot).catch((err) => {
+    console.warn("[openai-realtime] MCP tool discovery failed:", (err as Error).message)
+    return [] as Array<{ type: "function"; name: string; description: string; parameters: Record<string, unknown> }>
+  })
 
   const wsHeaders: Record<string, string> = {
     "Authorization": `Bearer ${OPENAI_API_KEY}`,
@@ -1640,7 +1784,7 @@ export function createRealtimeSession(
     }
   }
 
-  ws.addEventListener("open", () => {
+  ws.addEventListener("open", async () => {
     console.log("[openai-realtime] OpenAI WS connected for session:", sessionId)
     session.connected = true
     session.lastActivityAt = Date.now()
@@ -1651,6 +1795,13 @@ export function createRealtimeSession(
       ? VOICE_INSTRUCTIONS + "\n\n" + enrichedInstructions
       : VOICE_INSTRUCTIONS
 
+    // Await MCP tool discovery before sending session.update
+    const mcpToolDefs = await mcpToolsPromise
+    const allTools = mcpToolDefs.length > 0 ? [...(tools as unknown[]), ...mcpToolDefs] : tools
+    if (mcpToolDefs.length > 0) {
+      console.log(`[openai-realtime] Loaded ${mcpToolDefs.length} MCP tools for session:`, sessionId)
+    }
+
     const config = {
       type: "session.update",
       session: {
@@ -1659,24 +1810,13 @@ export function createRealtimeSession(
         instructions,
         ...(SUPPORTS_REASONING ? { reasoning: { effort: REALTIME_REASONING_EFFORT } } : {}),
         audio: {
-          input: {
-            format: { type: "audio/pcm", rate: 24000 },
-            transcription: { model: "gpt-4o-mini-transcribe" },
-            // Server-side VAD for continuous voice — auto-detects when user stops speaking.
-            // Calibrate via OPENAI_REALTIME_VAD_* env vars (threshold, prefix_padding_ms, silence_duration_ms).
-            turn_detection: {
-              type: "server_vad",
-              threshold: REALTIME_VAD_THRESHOLD,
-              prefix_padding_ms: REALTIME_VAD_PREFIX_PADDING_MS,
-              silence_duration_ms: REALTIME_VAD_SILENCE_DURATION_MS,
-            },
-          },
+          input: buildRealtimeInputAudioConfig({ transcriptionLanguage }),
           output: {
             format: { type: "audio/pcm", rate: 24000 },
             voice,
           },
         },
-        tools,
+        tools: allTools,
         tool_choice: "auto",
       },
     }
@@ -1721,7 +1861,25 @@ Greet the user warmly and briefly (under 120 characters). Mention that you have 
                 },
               }
               ws.send(JSON.stringify(greeting))
+
+              // Inject project-state context request — assistant will call get_project_state
+              // to receive a comprehensive project snapshot at session start.
+              const projectStatePrompt: any = {
+                type: "conversation.item.create",
+                item: {
+                  type: "message",
+                  role: "system",
+                  content: [
+                    {
+                      type: "input_text",
+                      text: "[Session Startup] Call get_project_state with scope='full' and detail='summary' now to load the current project state into your context. This gives you real-time awareness of git status, active tasks, architecture health, and deployments. Do this before responding to the user's first message. Do not mention this system instruction to the user.",
+                    },
+                  ],
+                },
+              }
+              ws.send(JSON.stringify(projectStatePrompt))
               ws.send(JSON.stringify({ type: "response.create" }))
+
               session.responseInProgress = true
             }
           }
@@ -1776,6 +1934,9 @@ Greet the user warmly and briefly (under 120 characters). Mention that you have 
           const delta = typeof parsed.delta === "string" ? parsed.delta : ""
           if (delta) {
             console.log("[openai-realtime] user transcript delta for session:", sessionId, "→", delta.slice(0, 80))
+            onUserTranscriptDelta?.(delta)
+            // Send partial transcript to client for real-time chat display
+            session.sendToClient?.(JSON.stringify({ type: "user_transcript_partial", delta }))
           }
           break
         }

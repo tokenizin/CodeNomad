@@ -1,0 +1,19 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(else *)",
+      "Bash(printf *)",
+      "Bash(diff *)",
+      "Bash(comm *)",
+      "Bash(echo *)",
+      "Bash(rustc *)",
+      "Bash(cargo *)",
+      "Bash(uname *)",
+      "Bash(rustup *)",
+      "Bash(stop *)",
+      "Bash(tee *)",
+      "Bash(bun *)"
+    ]
+  },
+  "$version": 4
+}

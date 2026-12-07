@@ -1,0 +1,124 @@
+/* Agent plugin/MCP banner — SCR-2026-12-05-001 §2 (AC-7).
+   Agent/workspace-scoped, informational only (R7). Square corners per AGENTS.md. */
+
+.selector-agent-banner {
+  border-bottom: 1px solid var(--border-base);
+  background: var(--surface-muted);
+  border-radius: 0;
+}
+
+.selector-agent-banner-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 0;
+  user-select: none;
+}
+
+.selector-agent-banner-toggle:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.selector-agent-banner-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  border-radius: 0;
+}
+
+.selector-agent-banner-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selector-agent-banner-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform 150ms ease-out;
+  border-radius: 0;
+}
+
+.selector-agent-banner-chevron[data-expanded="true"] {
+  transform: rotate(180deg);
+}
+
+.selector-agent-banner-panel {
+  background: var(--surface-base);
+  border-top: 1px solid var(--border-muted);
+  padding: 8px 12px;
+  border-radius: 0;
+}
+
+.selector-agent-banner-subhead {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-bottom: 4px;
+}
+
+.selector-agent-banner-plugins {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.selector-agent-banner-plugin-name {
+  display: inline-block;
+  padding: 1px 4px;
+  background: var(--surface-code);
+  border-radius: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.selector-agent-banner-mcp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.selector-agent-banner-mcp-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  border-radius: 0;
+}
+
+.selector-agent-banner-mcp-row svg {
+  flex-shrink: 0;
+  border-radius: 0;
+}
+
+.selector-agent-banner-mcp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Static (non-interactive) annotation pointing to the MCP-health SCR. */
+.selector-agent-banner-failed-ref {
+  margin: 6px 0 0;
+  font-size: 10px;
+  font-style: italic;
+  color: var(--text-muted);
+  border-radius: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .selector-agent-banner-chevron {
+    transition: none;
+  }
+}

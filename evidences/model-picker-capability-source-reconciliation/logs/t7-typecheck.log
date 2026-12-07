@@ -1,0 +1,12 @@
+=== Server typecheck ===
+
+> @neuralnomads/codenomad@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+SERVER_TYPECHECK_EXIT=0
+=== UI typecheck ===
+
+> @codenomad/ui@0.18.0 typecheck
+> tsc --noEmit -p tsconfig.json
+
+UI_TYPECHECK_EXIT=0

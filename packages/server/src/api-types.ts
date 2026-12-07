@@ -163,6 +163,8 @@ export interface FileSystemEntry {
   size?: number
   /** ISO timestamp of last modification when available. */
   modifiedAt?: string
+  /** Optional breadcrumb from the initial browsing directory to this entry (populated during recursive search). */
+  crumbPath?: string
 }
 
 export type FileSystemScope = "restricted" | "unrestricted"
@@ -192,6 +194,36 @@ export interface FileSystemListingMetadata {
 export interface FileSystemListResponse {
   entries: FileSystemEntry[]
   metadata: FileSystemListingMetadata
+}
+
+/** Recursive file-name search under a directory of the configured root (`GET /api/filesystem/search`). */
+export interface FileSystemSearchResponse {
+  /** Best matches first. `crumbPath` is the folder of the entry, relative to the searched directory ("" = in it). */
+  entries: FileSystemEntry[]
+  /** True when more matched than were returned, or the walk stopped at its entry or time budget. */
+  truncated: boolean
+  /** Absolute path of the directory that was searched. */
+  basePath: string
+}
+
+export interface FileSystemContentSearchHit {
+  entry: FileSystemEntry
+  /** Number of matching lines in the file. */
+  matches: number
+  /** Matching lines, in file order. */
+  snippets: Array<{ line: number; text: string }>
+}
+
+/** Full-text search under a directory of the configured root (`GET /api/filesystem/content-search`). */
+export interface FileSystemContentSearchResponse {
+  hits: FileSystemContentSearchHit[]
+  /** The words that were searched for (short words are dropped). */
+  terms: string[]
+  truncated: boolean
+  /** Files that matched but are over the attach size limit, so they are not listed. */
+  skippedTooLarge: number
+  engine: "ripgrep" | "node"
+  basePath: string
 }
 
 export interface FileSystemCreateFolderRequest {
@@ -403,6 +435,72 @@ export interface LocalLlmModelsResponse {
   host: string
 }
 
+export interface ModelCapabilities {
+  tools: boolean
+  image: boolean
+  video: boolean
+  reasoning: boolean
+  audio: boolean
+  cloud: boolean
+}
+
+export type ModelStatus = "available" | "insufficient_funds" | "error" | "testing" | "unknown"
+
+export interface SyncedModel {
+  id: string
+  name: string
+  providerId: string
+  limit: { context: number; input: number; output: number }
+  cost: { input: number; output: number }
+  capabilities: ModelCapabilities
+  status: ModelStatus
+  lastTested: number
+  errorDetails?: string
+  source: "config" | "live" | "merged"
+}
+
+export interface ModelSyncResult {
+  providerId: string
+  providerName: string
+  models: SyncedModel[]
+  added: number
+  removed: number
+  updated: number
+  errors: string[]
+}
+
+export interface SyncModelsResponse {
+  results: ModelSyncResult[]
+  syncedAt: number
+}
+
+export interface ModelTestResult {
+  providerId: string
+  modelId: string
+  status: ModelStatus
+  latencyMs: number
+  errorDetails?: string
+  testedAt: number
+}
+
+export interface TestModelResponse {
+  result: ModelTestResult
+}
+
+export interface TestModelBatchResponse {
+  results: ModelTestResult[]
+}
+
+export interface ProviderConfigDescriptor {
+  id: string
+  name: string
+  enabled: boolean
+}
+
+export interface ProviderConfigsResponse {
+  providers: ProviderConfigDescriptor[]
+}
+
 export interface VoiceModeStateResponse {
   enabled: boolean
 }
@@ -501,6 +599,14 @@ export interface SupportMeta {
   latestServerUrl?: string
 }
 
+export interface BuildStampMeta {
+  id: string
+  short: string
+  branch: string
+  dirty: boolean
+  builtAt: string
+}
+
 export interface ServerMeta {
   /** URL desktop apps should use to connect (prefers loopback HTTP when enabled). */
   localUrl: string
@@ -523,6 +629,8 @@ export interface ServerMeta {
   /** Reachable addresses for this server, external first. */
   addresses: NetworkAddress[]
   serverVersion?: string
+  /** Which build this process was started from (packages/server/build-stamp.json), when one exists. */
+  build?: BuildStampMeta
   ui?: UiMeta
   support?: SupportMeta
   /** Optional update info (dev channel only). */

@@ -6,50 +6,66 @@ import type {
   ConfigFileContentRequest,
   ConfigFileContentResponse,
   ConfigFileListResponse,
-  FileSystemEntry,
   FileSystemCreateFolderResponse,
+  FileSystemEntry,
   FileSystemFileContentResponse,
+  FileSystemContentSearchResponse,
   FileSystemListResponse,
+  FileSystemSearchResponse,
   InstanceData,
   LocalLlmModelsResponse,
-  SpeechCapabilitiesResponse,
-  SpeechSynthesisResponse,
-  SpeechTranscriptionResponse,
-  SideCar,
   PreviewSession,
-  ServerMeta,
   RemoteProxySessionCreateRequest,
   RemoteProxySessionCreateResponse,
   RemoteServerProbeRequest,
   RemoteServerProbeResponse,
+  ServerMeta,
+  SideCar,
+  SpeechCapabilitiesResponse,
+  SpeechSynthesisResponse,
+  SpeechTranscriptionResponse,
   VoiceModeStateResponse,
-  WorkspaceCloneRequest,
-  WorkspaceCloneResponse,
+  WorktreeCreateRequest,
+  WorktreeDescriptor,
   WorktreeGitCommitRequest,
   WorktreeGitCommitResponse,
   WorktreeGitDiffRequest,
+  WorktreeGitDiffResponse,
   WorktreeGitMutationResponse,
   WorktreeGitPathsRequest,
+  WorktreeGitStatusResponse,
+  WorktreeListResponse,
+  WorktreeMap,
+  WorkspaceCloneRequest,
+  WorkspaceCloneResponse,
   WorkspaceCreateRequest,
   WorkspaceDescriptor,
+  WorkspaceEventPayload,
+  WorkspaceEventType,
   WorkspaceExecResponse,
   WorkspaceFileResponse,
   WorkspaceFileSearchResponse,
   WorkspaceFileUploadResponse,
-
   WorkspaceLogEntry,
-  WorkspaceEventPayload,
-  WorkspaceEventType,
-  WorktreeListResponse,
-  WorktreeMap,
-  WorktreeCreateRequest,
-  WorktreeGitDiffResponse,
-  WorktreeGitStatusResponse,
-} from "../../../server/src/api-types"
+} from '@codenomad/api-types'
 import { getClientIdentity } from "./client-identity"
 import { getLogger } from "./logger"
 import { attachEventSourceHandlers } from "./event-source-handlers"
 import { appendStarGuardTokenToUrl, getStarGuardBearerToken } from "./starguard-auth"
+
+export interface VoxCpmStatus {
+  baseUrl: string
+  hasKey: boolean
+  reachable: boolean
+  ready: boolean
+  status?: string
+  device?: string
+  formats?: string[]
+  voices: Array<{ id: string; name: string; type?: string; builtin?: boolean; language?: string | null }>
+  styles: string[]
+  qualities: string[]
+  error?: string
+}
 
 const RUNTIME_BASE = typeof window !== "undefined" ? window.location?.origin : undefined
 const DEFAULT_BASE = typeof window !== "undefined" ? window.__CODENOMAD_API_BASE__ ?? RUNTIME_BASE : undefined
@@ -58,6 +74,47 @@ const API_BASE = import.meta.env?.VITE_CODENOMAD_API_BASE ?? DEFAULT_BASE
 const EVENTS_URL = buildEventsUrl(API_BASE, DEFAULT_EVENTS_PATH)
 
 export const CODENOMAD_API_BASE = API_BASE
+
+// ─── SCR-2026-12-05-001 (T5): engine providers wrapper response types ───────
+// The UI's `fetchProviders` path is repointed to `GET /api/local-engine/providers`,
+// a CodeNomad wrapper that fetches the engine `/config/providers` server-side
+// and redacts secret fields (`provider.key`, `authorization`, secret headers)
+// for non-owner callers. These structural types match the engine response shape
+// the UI reads; `capabilities` is the SDK `Model['capabilities']` shape that
+// `engineCapabilitiesFromSdk` maps. Secret fields are typed optional and will be
+// `"[redacted]"` for non-owners (with `hasKey: true` preserving presence).
+
+export interface EngineProviderModel {
+  id: string
+  name: string
+  limit?: { context?: number; input?: number; output?: number }
+  cost?: { input?: number; output?: number }
+  variants?: Record<string, unknown>
+  capabilities?: {
+    toolcall?: boolean
+    reasoning?: boolean
+    attachment?: boolean
+    input?: { image?: boolean; video?: boolean; audio?: boolean }
+    output?: { image?: boolean; video?: boolean; audio?: boolean }
+  }
+}
+
+export interface EngineProviderResponse {
+  id: string
+  name: string
+  source?: "env" | "config" | "custom" | "api"
+  /** Redacted to `"[redacted]"` for non-owner callers; presence via `hasKey`. */
+  key?: string
+  hasKey?: boolean
+  options?: Record<string, unknown>
+  models: Record<string, EngineProviderModel>
+}
+
+export interface EngineProvidersResponse {
+  providers: EngineProviderResponse[]
+  default: Record<string, string>
+}
+// ─── end T5 types ───────────────────────────────────────────────────────────
 
 export function buildBackgroundProcessStreamUrl(instanceId: string, processId: string): string {
   const encodedInstanceId = encodeURIComponent(instanceId)
@@ -76,7 +133,8 @@ function buildEventsUrl(base: string | undefined, path: string): string {
   return path
 }
 
-function buildAbsoluteUrl(path: string): string {
+/** Resolve a server-relative path against the API base (the UI origin may differ, e.g. desktop/remote). */
+export function buildAbsoluteUrl(path: string): string {
   if (path.startsWith("http://") || path.startsWith("https://")) {
     return path
   }
@@ -202,6 +260,10 @@ async function requestRaw(path: string, init?: RequestInit): Promise<Response> {
 
 
 export const serverApi = {
+  fetchUnderstandDashboardStatus(): Promise<{ available: boolean; reason?: "not-installed" | "not-built" }> {
+    return request<{ available: boolean; reason?: "not-installed" | "not-built" }>("/api/understand/dashboard-status")
+  },
+
   fetchWorkspaces(): Promise<WorkspaceDescriptor[]> {
     return request<WorkspaceDescriptor[]>("/api/workspaces")
   },
@@ -379,10 +441,17 @@ export const serverApi = {
       `/api/workspaces/${encodeURIComponent(id)}/files/search?${params.toString()}`,
     )
   },
-  readWorkspaceFile(id: string, relativePath: string, options?: { encoding?: "utf-8" | "base64" }): Promise<WorkspaceFileResponse> {
+  readWorkspaceFile(
+    id: string,
+    relativePath: string,
+    options?: { encoding?: "utf-8" | "base64"; worktree?: string },
+  ): Promise<WorkspaceFileResponse> {
     const params = new URLSearchParams({ path: relativePath })
     if (options?.encoding) {
       params.set("encoding", options.encoding)
+    }
+    if (options?.worktree && options.worktree !== "root") {
+      params.set("worktree", options.worktree)
     }
     return request<WorkspaceFileResponse>(
       `/api/workspaces/${encodeURIComponent(id)}/files/content?${params.toString()}`,
@@ -468,6 +537,11 @@ export const serverApi = {
       body: JSON.stringify({ path }),
     })
   },
+  /** VoxCPM2 sidecar: reachable, model ready, voices (Speech settings). */
+  fetchVoxCpmStatus(): Promise<VoxCpmStatus> {
+    return request<VoxCpmStatus>("/api/speech/voxcpm/status")
+  },
+
   fetchSpeechCapabilities(): Promise<SpeechCapabilitiesResponse> {
     return request<SpeechCapabilitiesResponse>("/api/speech/capabilities")
   },
@@ -512,6 +586,28 @@ export const serverApi = {
     }
     const query = params.toString()
     return request<FileSystemListResponse>(query ? `/api/filesystem?${query}` : "/api/filesystem")
+  },
+
+  /** File-name search through the folders below `path` (default: the root). Pass a signal to cancel a superseded search. */
+  searchFileSystem(
+    query: string,
+    options?: { path?: string; limit?: number; depth?: number; signal?: AbortSignal },
+  ): Promise<FileSystemSearchResponse> {
+    const params = new URLSearchParams({ q: query })
+    if (options?.path && options.path !== ".") params.set("path", options.path)
+    if (options?.limit !== undefined) params.set("limit", String(options.limit))
+    if (options?.depth !== undefined) params.set("depth", String(options.depth))
+    return request<FileSystemSearchResponse>(`/api/filesystem/search?${params.toString()}`, { signal: options?.signal })
+  },
+  /** Full-text search below `path` (default: the root): ranked files with their matching lines. */
+  searchFileSystemContent(
+    query: string,
+    options?: { path?: string; limit?: number; signal?: AbortSignal },
+  ): Promise<FileSystemContentSearchResponse> {
+    const params = new URLSearchParams({ q: query })
+    if (options?.path && options.path !== ".") params.set("path", options.path)
+    if (options?.limit !== undefined) params.set("limit", String(options.limit))
+    return request<FileSystemContentSearchResponse>(`/api/filesystem/content-search?${params.toString()}`, { signal: options?.signal })
   },
 
   createFileSystemFolder(parentPath: string | undefined, name: string): Promise<FileSystemCreateFolderResponse> {
@@ -648,6 +744,123 @@ export const serverApi = {
     return request<Record<string, unknown>>("/api/wiki-lint")
   },
 
+  fetchLocalEngineStatus(): Promise<import("./local-engine").LocalEngineStatus> {
+    return request("/api/local-engine/status")
+  },
+
+  /**
+   * SCR-2026-12-05-001 (T5): fetch engine `/config/providers` through the
+   * CodeNomad redacting wrapper. Secret fields (`key`, `authorization`, secret
+   * headers) are redacted for non-owner callers server-side; owners get raw
+   * values. The Bearer token is attached by `request` so the wrapper can
+   * resolve owner identity via `isOwnerIdentity`.
+   */
+  fetchEngineProviders(workspaceId: string): Promise<EngineProvidersResponse> {
+    return request(`/api/local-engine/providers?workspaceId=${encodeURIComponent(workspaceId)}`)
+  },
+
+  runLocalEngine(body: import("./local-engine").LocalEngineRunRequest, signal?: AbortSignal): Promise<Response> {
+    return requestRaw("/api/local-engine/run", {
+      method: "POST",
+      body: JSON.stringify({ jsonl: true, ...body }),
+      signal,
+    })
+  },
+
+  /**
+   * Follows the session's current run live (NDJSON: `attach`, the run's events, `exit`); held open while a background workflow
+   * of the session is at work, `idle` when nothing is pending.
+   */
+  attachLocalEngine(sessionKey: string, signal?: AbortSignal): Promise<Response> {
+    return requestRaw(`/api/local-engine/attach?sessionKey=${encodeURIComponent(sessionKey)}&wait=1`, { signal })
+  },
+
+  fetchLocalEngineCatalog(folder: string, options?: { fresh?: boolean }): Promise<import("./local-engine").RustCatalog> {
+    return request(`/api/local-engine/catalog?folder=${encodeURIComponent(folder)}${options?.fresh ? "&fresh=1" : ""}`)
+  },
+
+  forkLocalSession(
+    id: string,
+    body: { messageId?: string; folder?: string },
+  ): Promise<import("./local-engine").LocalSessionRecord> {
+    return request(`/api/local-engine/sessions/${encodeURIComponent(id)}/fork`, { method: "POST", body: JSON.stringify(body) })
+  },
+
+  truncateLocalHistory(sessionKey: string, messageId: string): Promise<{ removed: number }> {
+    return request(`/api/local-engine/history/${encodeURIComponent(sessionKey)}/truncate`, {
+      method: "POST",
+      body: JSON.stringify({ messageId }),
+    })
+  },
+
+  deleteLocalHistoryMessage(sessionKey: string, messageId: string): Promise<{ deleted: boolean }> {
+    return request(`/api/local-engine/history/${encodeURIComponent(sessionKey)}/messages/${encodeURIComponent(messageId)}`, {
+      method: "DELETE",
+    })
+  },
+
+  copyLocalHistory(sessionKey: string, to: string, beforeMessageId?: string): Promise<{ copied: number }> {
+    return request(`/api/local-engine/history/${encodeURIComponent(sessionKey)}/copy`, {
+      method: "POST",
+      body: JSON.stringify({ to, beforeMessageId }),
+    })
+  },
+
+  abortLocalEngine(sessionKey: string): Promise<{ aborted: boolean }> {
+    return request("/api/local-engine/abort", { method: "POST", body: JSON.stringify({ sessionKey }) })
+  },
+
+  /** The user's answer to (or dismissal of) a question the Claude Code (Rust) agent asked in this session. */
+  answerLocalQuestion(sessionKey: string, requestId: string, reply: { answers?: string[][]; dismissed?: boolean }): Promise<{ answered: boolean }> {
+    return request("/api/local-engine/question", { method: "POST", body: JSON.stringify({ sessionKey, requestId, ...reply }) })
+  },
+
+  /** The user's reply (`once`, `always`, `reject`) to a permission the Claude Code (Rust) agent asked for. */
+  answerLocalPermission(sessionKey: string, requestId: string, reply: "once" | "always" | "reject"): Promise<{ answered: boolean }> {
+    return request("/api/local-engine/permission", { method: "POST", body: JSON.stringify({ sessionKey, requestId, reply }) })
+  },
+
+  fetchLocalEngineHistory(
+    sessionKey: string,
+  ): Promise<{ messages: import("./local-engine").LocalHistoryMessage[]; running?: boolean; watching?: boolean }> {
+    return request(`/api/local-engine/history?sessionKey=${encodeURIComponent(sessionKey)}`)
+  },
+
+  /** `tasks`: also the sessions of delegated subagents (protocol 2), which the plain list leaves out. */
+  listLocalSessions(folder: string, options?: { tasks?: boolean }): Promise<{ sessions: import("./local-engine").LocalSessionRecord[] }> {
+    return request(`/api/local-engine/sessions?folder=${encodeURIComponent(folder)}${options?.tasks ? "&tasks=1" : ""}`)
+  },
+
+  createLocalSession(body: {
+    folder: string
+    title?: string
+    agent?: string
+    model?: { providerId: string; modelId: string }
+  }): Promise<import("./local-engine").LocalSessionRecord> {
+    return request("/api/local-engine/sessions", { method: "POST", body: JSON.stringify(body) })
+  },
+
+  updateLocalSession(
+    id: string,
+    patch: { title?: string; agent?: string; model?: { providerId: string; modelId: string } },
+  ): Promise<import("./local-engine").LocalSessionRecord> {
+    return request(`/api/local-engine/sessions/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) })
+  },
+
+  deleteLocalSession(id: string): Promise<{ deleted: boolean }> {
+    return request(`/api/local-engine/sessions/${encodeURIComponent(id)}`, { method: "DELETE" })
+  },
+
+  compactLocalSession(
+    id: string,
+    options?: { keepCount?: number },
+  ): Promise<{ compacted: boolean; total: number; kept: number; sessionId: string }> {
+    return request(`/api/local-engine/sessions/${encodeURIComponent(id)}/compact`, {
+      method: "POST",
+      body: JSON.stringify({ keepCount: options?.keepCount ?? 20 }),
+    })
+  },
+
   connectEvents(
     onEvent: (event: WorkspaceEventPayload) => void,
     onError?: () => void,
@@ -672,5 +885,3 @@ function buildClientEventsUrl(identity: { clientId: string; connectionId: string
   }
   return `${url.pathname}${url.search}`
 }
-
-export type { WorkspaceDescriptor, WorkspaceLogEntry, WorkspaceEventPayload, WorkspaceEventType, SideCar }

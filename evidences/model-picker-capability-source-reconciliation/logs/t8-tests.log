@@ -1,0 +1,217 @@
+=== T8 plugin regression test — node --import tsx --test src/opencode-plugin.test.ts ===
+(node:9897) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ buildOpencodeConfigContent
+  ✔ creates config content with the CodeNomad plugin (0.828459ms)
+  ✔ merges with existing JSONC content (0.252459ms)
+  ✔ does not duplicate the CodeNomad plugin (0.059667ms)
+✔ buildOpencodeConfigContent (1.68ms)
+▶ mergeOpencodeConfigLayers
+  ✔ deep-merges mcp enabled flags from the tunnel profile (0.136208ms)
+✔ mergeOpencodeConfigLayers (0.191917ms)
+▶ buildOpencodeConfigContent — AC-9 plugin regression (merge+append, no replacement)
+  ✔ retains ALL parent plugins and appends codenomad.ts (no replacement) (0.147542ms)
+  ✔ does not duplicate codenomad.ts when already present in parent plugin[] (0.071291ms)
+  ✔ produces a single-entry plugin[] when existing content is empty (0.048625ms)
+  ✔ handles a parent config whose plugin field is a single string (not an array) (0.05075ms)
+  ✔ tunnel-profile merge path: mergeOpencodeConfigLayers + buildOpencodeConfigContent retains parent plugins + codenomad.ts (0.114ms)
+✔ buildOpencodeConfigContent — AC-9 plugin regression (merge+append, no replacement) (0.562125ms)
+ℹ tests 9
+ℹ suites 3
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 114.7545
+
+=== T8 server SCR node:test suite (6 files: opencode-plugin + model-sync + redaction) ===
+(node:9905) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ provider registry
+  ✔ registers all seven providers as enabled (0.261166ms)
+  ✔ keeps the pre-existing providers registered (0.062167ms)
+✔ provider registry (0.614334ms)
+▶ cloudflare-ai-gateway
+  ✔ reads its models from the catalog (0.417333ms)
+  ✔ transforms into complete SyncedModel payloads (0.111792ms)
+  ✔ populates tools from the catalog (0.054375ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.280625ms)
+✔ cloudflare-ai-gateway (0.993ms)
+▶ cloudflare-workers-ai
+  ✔ reads its models from the catalog (0.117292ms)
+  ✔ transforms into complete SyncedModel payloads (0.055667ms)
+  ✔ populates tools from the catalog (0.066833ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.2505ms)
+✔ cloudflare-workers-ai (0.656125ms)
+▶ deepinfra
+  ✔ reads its models from the catalog (0.138791ms)
+  ✔ transforms into complete SyncedModel payloads (0.052666ms)
+  ✔ populates tools from the catalog (0.031208ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.207875ms)
+  ✔ reports a missing key as an error instead of throwing (0.180458ms)
+✔ deepinfra (0.737292ms)
+▶ groq
+  ✔ reads its models from the catalog (0.115708ms)
+  ✔ transforms into complete SyncedModel payloads (0.051584ms)
+  ✔ populates tools from the catalog (0.029958ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.304958ms)
+  ✔ reports a missing key as an error instead of throwing (0.117375ms)
+✔ groq (0.721042ms)
+▶ longcat
+  ✔ reads its models from the catalog (0.138875ms)
+  ✔ transforms into complete SyncedModel payloads (0.045ms)
+  ✔ populates tools from the catalog (0.022834ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.13475ms)
+✔ longcat (0.413ms)
+▶ vercel
+  ✔ reads its models from the catalog (0.081042ms)
+  ✔ transforms into complete SyncedModel payloads (0.033292ms)
+  ✔ populates tools from the catalog (0.020791ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.189ms)
+  ✔ reports a missing key as an error instead of throwing (0.07825ms)
+✔ vercel (0.489208ms)
+▶ xai
+  ✔ reads its models from the catalog (0.111416ms)
+  ✔ transforms into complete SyncedModel payloads (0.033708ms)
+  ✔ populates tools from the catalog (0.022458ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.187042ms)
+  ✔ reports a missing key as an error instead of throwing (0.040333ms)
+✔ xai (0.466041ms)
+▶ opencode
+  ✔ reads its models from the catalog (0.100292ms)
+  ✔ transforms into complete SyncedModel payloads (0.049083ms)
+  ✔ populates tools from the catalog (0.020834ms)
+  ✔ returns an empty list when the catalog lacks the provider (0.160583ms)
+  ✔ reports a missing key as an error instead of throwing (0.035667ms)
+✔ opencode (0.45125ms)
+▶ capability specifics
+  ✔ flags groq whisper as audio (0.099542ms)
+  ✔ flags grok-4 as reasoning (0.035584ms)
+  ✔ flags image-input models as image capable (0.030959ms)
+✔ capability specifics (0.217875ms)
+(node:9906) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ catalog loader
+  ✔ honours CODENOMAD_MODELS_CATALOG (0.917375ms)
+  ✔ returns every provider in the catalog (0.569792ms)
+  ✔ stamps the map key onto each model (0.126875ms)
+  ✔ returns [] for an unknown provider (0.047959ms)
+  ✔ looks up a single model by id (0.056083ms)
+  ✔ degrades to an empty catalog when the file is unreadable (0.175958ms)
+✔ catalog loader (2.356959ms)
+▶ catalogCapabilities
+  ✔ maps tool_call to tools and defaults the rest to false (0.1205ms)
+  ✔ maps attachment to image (0.050625ms)
+  ✔ maps reasoning (0.050958ms)
+  ✔ derives image/video/audio from declared input modalities (0.055541ms)
+  ✔ does not infer image from image-only output (0.051792ms)
+  ✔ never reports an empty capability object (0.040209ms)
+✔ catalogCapabilities (0.515416ms)
+▶ transformCatalogModels
+  ✔ produces the SyncedModel payload shape (0.130042ms)
+  ✔ falls back to the id when name is missing and 0 for absent limits (0.058708ms)
+  ✔ preserves every model (0.041958ms)
+✔ transformCatalogModels (0.315125ms)
+▶ probeOpenAICompatibleModels
+  ✔ returns the served ids on success (14.132208ms)
+  ✔ reports a rejected key instead of throwing (1.516542ms)
+  ✔ reports a missing key without touching the network (0.070084ms)
+  ✔ reports an unreachable endpoint instead of throwing (0.286708ms)
+✔ probeOpenAICompatibleModels (21.329167ms)
+(node:9907) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ fetchOllamaModels
+  ✔ uses each model's official limits and capabilities from /api/show (26.9445ms)
+  ✔ never gives every model the same window (regression: all showed 33K) (6.067375ms)
+✔ fetchOllamaModels (37.151625ms)
+▶ capability mapping
+  ✔ maps Ollama tags (0.074875ms)
+  ✔ guesses from the name when Ollama reports nothing (0.045417ms)
+✔ capability mapping (0.214ms)
+(node:9908) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ T3 — applyModelTestResults carries availability beside legacy status
+  ✔ a 429 keeps legacy status "unknown" but carries rate_limited + Retry-After (2.099583ms)
+  ✔ a 402 still maps to insufficient_funds (regression) (0.441875ms)
+✔ T3 — applyModelTestResults carries availability beside legacy status (18.757667ms)
+▶ T3 — re-sync never resets a blocking record to bare unknown
+  ✔ preserves availability from previousMap after the cache TTL expires (0.695042ms)
+  ✔ preserves availability carried on configured models (0.498834ms)
+✔ T3 — re-sync never resets a blocking record to bare unknown (1.301209ms)
+▶ T3 — non-destructive removal list (AV-AC-11)
+  ✔ marking a model unavailable does not touch model-sync-removed.json (0.908542ms)
+✔ T3 — non-destructive removal list (AV-AC-11) (0.984125ms)
+▶ T4 — additive config marker + D-6 parser gate/fallback
+  ✔ the OpenCode parser fixture accepts the additive availability field (0.148958ms)
+  ✔ adds only the availability field and preserves a pinned model entry (1.530833ms)
+  ✔ writes the marker to the sidecar file when the parser rejects the field (0.952291ms)
+  ✔ clears the marker on recovery without deleting the model entry (1.040833ms)
+✔ T4 — additive config marker + D-6 parser gate/fallback (3.859ms)
+▶ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5)
+  ✔ includes availability on the flat modelMap alongside the legacy status (10.71625ms)
+✔ T6 — GET /api/model-sync/cached fixture (AV-AC-3/5) (10.783292ms)
+▶ T4 — findOpencodeJson workspace-local preference (R3)
+  ✔ prefers process.cwd()/opencode.json over ~/starworld/opencode.json (1.019834ms)
+  ✔ falls back to ~/starworld/opencode.json when no workspace-local file exists (0.684291ms)
+  ✔ honours an explicit workspaceRoot argument (0.442625ms)
+✔ T4 — findOpencodeJson workspace-local preference (R3) (2.230167ms)
+▶ T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q2)
+  ✔ skips a provider absent from config when no apiKey is resolvable (0.8415ms)
+  ✔ creates a provider entry when absent but an env apiKey is resolvable (0.563292ms)
+  ✔ does not create an entry for a provider already present in config (0.527042ms)
+✔ T4 — persistSyncedModelsToConfig relaxed skip rule (TECH_NOTES §2 Q2) (1.994375ms)
+(node:9909) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ buildOpencodeConfigContent
+  ✔ creates config content with the CodeNomad plugin (0.579625ms)
+  ✔ merges with existing JSONC content (0.158875ms)
+  ✔ does not duplicate the CodeNomad plugin (0.050875ms)
+✔ buildOpencodeConfigContent (1.24825ms)
+▶ mergeOpencodeConfigLayers
+  ✔ deep-merges mcp enabled flags from the tunnel profile (0.12225ms)
+✔ mergeOpencodeConfigLayers (0.176ms)
+▶ buildOpencodeConfigContent — AC-9 plugin regression (merge+append, no replacement)
+  ✔ retains ALL parent plugins and appends codenomad.ts (no replacement) (0.142125ms)
+  ✔ does not duplicate codenomad.ts when already present in parent plugin[] (0.067208ms)
+  ✔ produces a single-entry plugin[] when existing content is empty (0.058333ms)
+  ✔ handles a parent config whose plugin field is a single string (not an array) (0.050125ms)
+  ✔ tunnel-profile merge path: mergeOpencodeConfigLayers + buildOpencodeConfigContent retains parent plugins + codenomad.ts (0.102334ms)
+✔ buildOpencodeConfigContent — AC-9 plugin regression (merge+append, no replacement) (0.552584ms)
+(node:9910) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+▶ T5 — redactProvidersResponse
+  ✔ owner caller receives the raw payload unchanged (0.429375ms)
+  ✔ non-owner caller: key === "[redacted]" and hasKey === true (0.218708ms)
+  ✔ non-owner caller: apiKey and authorization fields redacted (0.09975ms)
+  ✔ non-owner caller: options.headers.Authorization redacted by name (0.070333ms)
+  ✔ non-owner caller: secret-shaped header values redacted (xai- prefix) (0.074917ms)
+  ✔ non-owner caller: model.capabilities survive (redaction is secret-only) (0.052375ms)
+  ✔ non-owner caller: default map survives (0.061625ms)
+  ✔ non-owner caller: provider with no key has no hasKey flag (0.066834ms)
+  ✔ does not mutate the input payload (provider objects are copied) (0.06175ms)
+  ✔ handles missing providers array gracefully (0.481208ms)
+✔ T5 — redactProvidersResponse (2.742666ms)
+▶ T5 — redactErrorBody
+  ✔ owner receives the raw error body (0.155583ms)
+  ✔ non-owner: secret-shaped string values redacted (0.047916ms)
+  ✔ non-owner: secret-named fields redacted by name (0.045916ms)
+  ✔ non-owner: nested objects are walked (0.04575ms)
+  ✔ non-owner: a bare secret string is redacted (0.03675ms)
+✔ T5 — redactErrorBody (0.437625ms)
+ℹ tests 105
+ℹ suites 28
+ℹ pass 105
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 166.18225
+
+=== T8 server bun:test (providers-route integration) ===
+bun test v1.3.14 (0d9b296a)
+
+ 3 pass
+ 0 fail
+ 12 expect() calls
+Ran 3 tests across 1 file. [145.00ms]

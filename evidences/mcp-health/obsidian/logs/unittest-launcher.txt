@@ -1,0 +1,5 @@
+PASS: default vault -> proxy unset + obsidian-knowledge.log
+PASS: brand3d vault -> proxy unset + brand3d-obsidian.log (distinct from default)
+PASS: two distinct per-server log files created
+PASS: log records env-var NAME without value
+ALL PASS

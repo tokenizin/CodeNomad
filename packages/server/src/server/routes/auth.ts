@@ -9,6 +9,9 @@ import {
   tryBootstrapCloudflareAccessSession,
 } from "../../auth/auth-provider"
 import { isLoopbackAddress } from "../../auth/http-auth"
+import { isOwnerIdentity } from "../../auth/owner-allowlist"
+import { resolveUiSkin, type UiSkin } from "../ui-skin"
+import { CODENOMAD_HANDOFF_AUDIENCE, exchangeStarGuardHandoff } from "../../auth/starguard-handoff"
 
 interface RouteDeps {
   authManager: AuthManager
@@ -44,6 +47,31 @@ function readTemplate(url: URL, cache: string | null): string {
   return content
 }
 
+const loginSkinCache = new Map<UiSkin, { head: string; brand: string }>()
+
+/**
+ * The sign-in page parts for an instance skin (CODENOMAD_UI_SKIN): an attribute for <html>, extra styles for <head>
+ * and the branding block (globe backdrop, spinning logo) for <body>, from auth-pages/skins/<skin>.{head,brand}.html.
+ * Empty without a skin, so the default page is unchanged; a missing partial falls back to the default page.
+ */
+export function loginSkinParts(skin: UiSkin | null): { attrs: string; head: string; brand: string } {
+  if (!skin) return { attrs: "", head: "", brand: "" }
+  let parts = loginSkinCache.get(skin)
+  if (!parts) {
+    try {
+      parts = {
+        head: fs.readFileSync(new URL(`./auth-pages/skins/${skin}.head.html`, import.meta.url), "utf-8"),
+        brand: fs.readFileSync(new URL(`./auth-pages/skins/${skin}.brand.html`, import.meta.url), "utf-8"),
+      }
+    } catch (error) {
+      console.warn(`[ui-skin] Sign-in page parts for "${skin}" are missing; using the default page`, error)
+      return { attrs: "", head: "", brand: "" }
+    }
+    loginSkinCache.set(skin, parts)
+  }
+  return { attrs: ` data-skin="${skin}"`, ...parts }
+}
+
 function getLoginHtml(defaultUsername: string, autoLoginTicket?: string): string {
   if (!cachedLoginTemplate) {
     cachedLoginTemplate = readTemplate(LOGIN_TEMPLATE_URL, null)
@@ -51,7 +79,12 @@ function getLoginHtml(defaultUsername: string, autoLoginTicket?: string): string
 
   const escapedUsername = escapeHtml(defaultUsername)
   const escapedTicket = escapeHtml(autoLoginTicket ?? "")
+  const skin = loginSkinParts(resolveUiSkin())
+  // Function replacers: the inserted HTML must not be read as replacement patterns ($&, $1, ...).
   return cachedLoginTemplate
+    .replace(/\{\{HTML_SKIN_ATTRS\}\}/g, () => skin.attrs)
+    .replace(/\{\{SKIN_HEAD\}\}/g, () => skin.head)
+    .replace(/\{\{SKIN_BRAND\}\}/g, () => skin.brand)
     .replace(/\{\{DEFAULT_USERNAME\}\}/g, escapedUsername)
     .replace(/\{\{AUTO_LOGIN_TICKET\}\}/g, escapedTicket)
 }
@@ -115,8 +148,27 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps) {
       return
     }
 
-    const query = request.query as { token?: string; starguard_token?: string }
-    const token = (query.starguard_token ?? query.token)?.trim()
+    const query = request.query as { token?: string; starguard_token?: string; handoff?: string; audience?: string }
+
+    // Handoff flow (portal SSO_HANDOFF_AUDIENCES ∋ codeNomad): swap the 60 s single-use handoff for a portal
+    // session. A failed exchange must answer 401 here — redirecting to /login would bounce the visitor back to
+    // the portal's ?codenomad=signin, which launches again (the endless loop).
+    const handoff = query.handoff?.trim()
+    let token: string | undefined
+    if (handoff) {
+      if (query.audience !== CODENOMAD_HANDOFF_AUDIENCE) {
+        reply.code(400).type("text/plain").send("Invalid StarGuard handoff audience")
+        return
+      }
+      const exchanged = await exchangeStarGuardHandoff(handoff)
+      if (!exchanged) {
+        reply.code(401).type("text/plain").send("Invalid or expired StarGuard handoff")
+        return
+      }
+      token = exchanged
+    } else {
+      token = (query.starguard_token ?? query.token)?.trim()
+    }
     if (!token) {
       reply.redirect("/login")
       return
@@ -125,6 +177,11 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps) {
     const payload = await handler.verify(token)
     if (!payload) {
       reply.code(401).type("text/plain").send("Invalid or expired StarGuard session")
+      return
+    }
+    if (!isOwnerIdentity(payload)) {
+      // 403, not a /login redirect: redirecting would bounce back to the portal and loop.
+      reply.code(403).type("text/plain").send("This CodeNomad belongs to another account.")
       return
     }
 

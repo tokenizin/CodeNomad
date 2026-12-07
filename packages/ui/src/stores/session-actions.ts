@@ -1,9 +1,18 @@
 import { preparePromptDisplayText } from "../lib/prompt-display-metadata"
 import { instances } from "./instances"
 import { getRootClient } from "./opencode-client"
+import { syncLocalTaskSessions } from "./local-task-sessions"
+import { registerLocalWorkflows, getRustCatalogModels } from "./session-api"
+// Registers how a run this tab did not start is followed live (a workflow's notification turn, a runner, a run from before a reload).
+import "./local-run-attach"
 import { getOpenCodeWorkspaceIdForSession } from "./opencode-workspaces"
 
-import { addRecentModelPreference, getModelThinkingSelection, setAgentModelPreference } from "./preferences"
+import {
+  addRecentModelPreference,
+  getModelThinkingSelection,
+  preferences,
+  setAgentModelPreference,
+} from "./preferences"
 import { getSessionFamily, getSessionRoot, providers, sessions, setSessionStatus, withSession } from "./session-state"
 import { mapSdkSessionStatus, type SessionStatus } from "../types/session"
 import { getDefaultModel, isModelValid } from "./session-models"
@@ -13,6 +22,27 @@ import { removeMessagePartV2, removeMessageV2 } from "./message-v2/bridge"
 import { getLogger } from "../lib/logger"
 import { OpencodeApiError, requestData } from "../lib/opencode-api"
 import { clearConversationPlaybackForSession } from "./conversation-speech"
+import { recordLocalUsage } from "./local-usage"
+import { settleLocalQuestions, syncLocalQuestions } from "./local-questions"
+import { serverApi } from "../lib/api-client"
+import {
+  buildLocalEnginePrompt,
+  isLocalSessionId,
+  localEngineRuns,
+  localRunKey,
+  openCodeModelForSession,
+  RUST_DEFAULT_AGENT,
+  RUST_PROVIDER_ID,
+  toOpencodePart,
+  type HistoryPart,
+  isUnauthorizedError,
+  readLocalEngineStream,
+  type LocalEngineReply,
+  type LocalTaskView,
+  type LocalEngineAttachment,
+  type LocalEngineUsage,
+  usageToTokens,
+} from "../lib/local-engine"
 
 const log = getLogger("actions")
 
@@ -85,6 +115,219 @@ function createId(prefix: string): string {
   return `${prefix}_${hex}${random}`
 }
 
+// ---------------------------------------------------------------- Claude Code (Rust)
+// CodeNomad's local engine: build-your-own-claude-code's Rust agent, run by the
+// CodeNomad server (not the official Claude Code app or CLI).
+
+/** OpenCode's own agents; Claude Code (Rust) uses the configured default agent instead. */
+const OPENCODE_DEFAULT_AGENTS = new Set(["build", "general", "explore"])
+
+function hasLocalEngineRun(instanceId: string, sessionId: string): boolean {
+  return localEngineRuns.has(localRunKey(instanceId, sessionId))
+}
+
+async function abortLocalEngineRun(instanceId: string, sessionId: string): Promise<void> {
+  const controller = localEngineRuns.get(localRunKey(instanceId, sessionId))
+  // Stop tells the server to kill the agent (closing the page alone doesn't).
+  await serverApi.abortLocalEngine(sessionId).catch((error) => log.warn("local engine abort failed", error))
+  controller?.abort()
+}
+
+/** The --agent value for a session: none for the full agent or OpenCode's built-ins. */
+function rustAgentFor(sessionAgent: string | undefined): string | undefined {
+  const agent = sessionAgent || ""
+  if (!agent || OPENCODE_DEFAULT_AGENTS.has(agent)) {
+    const fallback = preferences().rustPlaygroundDefaultAgent
+    return fallback && fallback !== RUST_DEFAULT_AGENT ? fallback : undefined
+  }
+  return agent === RUST_DEFAULT_AGENT ? undefined : agent
+}
+
+type LocalEngineSendArgs = {
+  instanceId: string
+  sessionId: string
+  folder: string | undefined
+  session: { agent?: string; model: { providerId: string; modelId: string } }
+  prompt: string
+  extraParts: any[]
+  userMessage: { id: string; parts: any[]; createdAt: number; displayMetadata: any }
+}
+
+async function sendViaLocalEngine(args: LocalEngineSendArgs): Promise<void> {
+  const { instanceId, sessionId, session, userMessage } = args
+  const ui = preferences()
+  const store = messageStoreBus.getOrCreate(instanceId)
+  const key = localRunKey(instanceId, sessionId)
+  if (localEngineRuns.has(key)) {
+    throw new Error("Claude Code (Rust) is already running in this session")
+  }
+
+  const assistantId = createId("msg")
+  const agent = rustAgentFor(session.agent)
+  // Models picked from the Claude Code (Rust) provider go to the agent as --model.
+  const model = session.model.providerId === RUST_PROVIDER_ID && session.model.modelId ? session.model.modelId : undefined
+  const attachments: LocalEngineAttachment[] = args.extraParts.map((part) =>
+    part.type === "file"
+      ? { type: "file" as const, url: String(part.url ?? ""), filename: part.filename, mime: part.mime }
+      : { type: "text" as const, text: String(part.text ?? "") },
+  )
+  const built = buildLocalEnginePrompt(args.prompt, attachments)
+
+  const upsertAssistant = (parts: HistoryPart[], status: "streaming" | "complete" | "error") => {
+    store.upsertMessage({
+      id: assistantId,
+      sessionId,
+      role: "assistant",
+      status,
+      // Text and tool parts, shaped like OpenCode's so the same cards render.
+      // Not synthetic: the message view hides synthetic assistant text.
+      parts: parts.map((part, index) => ({ ...toOpencodePart(sessionId, assistantId, part, index), synthetic: false })),
+      createdAt: userMessage.createdAt,
+      updatedAt: Date.now(),
+      isEphemeral: true,
+    })
+  }
+  const textOnly = (text: string): HistoryPart[] => [{ type: "text", text }]
+  // OpenCode would echo the prompt back as real parts; the local engine doesn't,
+  // so the optimistic (synthetic, partly hidden) parts become the real ones.
+  const userParts = userMessage.parts.map((part) => ({ ...part, synthetic: false }))
+  const upsertUser = (status: "sending" | "complete") => {
+    store.upsertMessage({
+      id: userMessage.id,
+      sessionId,
+      role: "user",
+      status,
+      parts: userParts,
+      createdAt: userMessage.createdAt,
+      updatedAt: Date.now(),
+      isEphemeral: true,
+      clientPromptDisplayMetadata: userMessage.displayMetadata,
+    })
+  }
+
+  upsertUser("sending")
+  upsertAssistant(textOnly("Running Claude Code (Rust)…"), "streaming")
+  setSessionStatus(instanceId, sessionId, "working")
+
+  const controller = new AbortController()
+  localEngineRuns.set(key, controller)
+
+  // Re-render at most every 60 ms while the reply streams in.
+  let pending: HistoryPart[] | null = null
+  let flushTimer: ReturnType<typeof setTimeout> | null = null
+  // Delegated tasks (protocol 2) get sessions of their own, filled in as they run.
+  const folder = args.folder || instances().get(instanceId)?.folder || ""
+  const pendingTasks = new Map<string, LocalTaskView>()
+  // Assigned from the stream callback, which the compiler cannot see.
+  let liveReply = null as LocalEngineReply | null
+  const syncTasks = (tasks: LocalTaskView[]) => syncLocalTaskSessions(instanceId, folder, tasks)
+  const flush = () => {
+    flushTimer = null
+    // Tasks first: the parent's Task card opens its task's session, which must exist by then.
+    if (pendingTasks.size) {
+      const tasks = [...pendingTasks.values()]
+      pendingTasks.clear()
+      syncTasks(tasks)
+    }
+    if (pending) upsertAssistant(pending, "streaming")
+    pending = null
+    // After the reply's parts, so a question finds the tool card it belongs to.
+    if (liveReply) syncLocalQuestions(instanceId, liveReply, { sessionId, assistantId })
+  }
+  let lastParts: HistoryPart[] = []
+
+  try {
+    log.info("sendMessage.claudeCodeRust", { instanceId, sessionId, agent, model, cwd: args.folder })
+    const response = await serverApi.runLocalEngine(
+      {
+        prompt: built.prompt,
+        cwd: args.folder || undefined,
+        sessionKey: sessionId,
+        agent,
+        model,
+        variant: getThinkingVariantToSend(instanceId, session.model),
+        persist: ui.rustPlaygroundPersist,
+        uploads: built.uploads,
+        attachmentNames: built.attachmentNames,
+        displayText: args.prompt,
+        // Saved history reuses these ids, so a reload shows the same messages.
+        messageIds: { user: userMessage.id, assistant: assistantId },
+      },
+      controller.signal,
+    )
+    // The server has the message now; it's saved even if this page goes away.
+    upsertUser("complete")
+    const result = await readLocalEngineStream(response, (ev, reply, changed) => {
+      liveReply = reply
+      if (ev.type === "usage") recordLocalUsage(instanceId, sessionId, assistantId, reply.usage, reply.model || model || session.model.modelId, userMessage.createdAt + 1)
+      for (const task of reply.takeChangedTasks()) pendingTasks.set(task.taskId, task)
+      // A workflow the manager started runs in a session of its own: list it now, and keep looking for its notification.
+      const started = reply.takeNewWorkflows()
+      if (started.length > 0) registerLocalWorkflows(instanceId, folder, sessionId, started)
+      const questionsChanged = reply.hasQuestionChanges()
+      if (!changed && pendingTasks.size === 0 && !questionsChanged) return
+      if (changed) {
+        // Copy: the reply keeps mutating its parts as events arrive.
+        lastParts = reply.parts.map((p) => ({ ...p }))
+        pending = lastParts
+      }
+      if (!flushTimer) flushTimer = setTimeout(flush, 60)
+    })
+    if (flushTimer) clearTimeout(flushTimer)
+    // Final state of every task, then the reply that links to them.
+    syncTasks(result.tasks)
+    pendingTasks.clear()
+    upsertUser("complete")
+    upsertAssistant(result.parts, result.isError ? "error" : "complete")
+    if (liveReply) settleLocalQuestions(instanceId, liveReply, { sessionId, assistantId })
+    recordLocalUsage(instanceId, sessionId, assistantId, result.usage, result.model || model || session.model.modelId, userMessage.createdAt + 1)
+  } catch (error) {
+    if (flushTimer) clearTimeout(flushTimer)
+    // Tasks still running when the stream broke did not finish: stopped by the user, or cut off.
+    if (liveReply) {
+      liveReply.closeOpenTasks(controller.signal.aborted ? "aborted" : "failed")
+      settleLocalQuestions(instanceId, liveReply, { sessionId, assistantId })
+      syncTasks(liveReply.tasks)
+      pendingTasks.clear()
+    }
+    if (controller.signal.aborted) {
+      upsertUser("complete")
+      const stopped = lastParts.map((p) =>
+        p.type === "tool" && p.status === "running" ? { ...p, status: "error" as const, output: "Stopped", endedAt: Date.now() } : p,
+      )
+      upsertAssistant([...stopped, { type: "text", text: "_(stopped)_" }], "complete")
+      return
+    }
+    log.error("Claude Code (Rust) run failed", error)
+    const message = isUnauthorizedError(error)
+      ? "CodeNomad says this browser is not signed in. Sign in again at /login, then resend."
+      : error instanceof Error
+        ? error.message
+        : String(error)
+    upsertAssistant(textOnly(message), "error")
+    throw error
+  } finally {
+    localEngineRuns.delete(key)
+    setSessionStatus(instanceId, sessionId, "idle")
+    // The server names a new local session after its first prompt; mirror that.
+    if (isLocalSessionId(sessionId) && args.prompt.trim()) {
+      withSession(instanceId, sessionId, (current) => {
+        if (current.title === "New Session") current.title = args.prompt.trim().replace(/\s+/g, " ").slice(0, 60)
+      })
+    }
+  }
+}
+
+/** Revert for sessions run by Claude Code (Rust): drop the message and everything after it. */
+async function revertLocalEngineSession(instanceId: string, sessionId: string, messageId: string): Promise<void> {
+  await serverApi.truncateLocalHistory(sessionId, messageId)
+  const store = messageStoreBus.getOrCreate(instanceId)
+  const ids = store.getSessionMessageIds(sessionId)
+  const index = ids.indexOf(messageId)
+  if (index >= 0) for (const id of ids.slice(index)) removeMessageV2(instanceId, id)
+  updateSessionInfo(instanceId, sessionId)
+}
+
 async function sendMessage(
   instanceId: string,
   sessionId: string,
@@ -92,11 +335,15 @@ async function sendMessage(
   attachments: any[] = [],
 ): Promise<void> {
   const instance = instances().get(instanceId)
-  if (!instance || !instance.client) {
+  if (!instance) {
     throw new Error("Instance not ready")
   }
 
-  const client = getRootClient(instanceId)
+  // Local sessions exist only in CodeNomad, so they always use the local engine.
+  const useRust = preferences().useRustPlaygroundEngine || isLocalSessionId(sessionId)
+  if (!useRust && !instance.client) {
+    throw new Error("Instance not ready")
+  }
 
   const instanceSessions = sessions().get(instanceId)
   const session = instanceSessions?.get(sessionId)
@@ -194,18 +441,49 @@ async function sendMessage(
     /* trigger reactivity for legacy session data */
   })
 
+  if (useRust) {
+    await sendViaLocalEngine({
+      instanceId,
+      sessionId,
+      folder: instance.folder,
+      session,
+      prompt: preparedPrompt.promptToSend,
+      extraParts: requestParts.slice(1),
+      userMessage: {
+        id: messageId,
+        parts: optimisticParts,
+        createdAt,
+        displayMetadata: preparedPrompt.displayMetadata,
+      },
+    })
+    return
+  }
+
+  const client = getRootClient(instanceId)
+
+  // Resolve the session model through the engine-boundary helper so a stale
+  // claude-code-rust/* selection never reaches the OpenCode promptAsync
+  // payload. Variant is sent only on exact pass-through (unmapped model).
+  const resolvedModel = openCodeModelForSession(
+    session.model,
+    providers().get(instanceId) || [],
+    getRustCatalogModels(instanceId),
+  )
+  const isPassThrough =
+    !!resolvedModel &&
+    resolvedModel.providerId === session.model.providerId &&
+    resolvedModel.modelId === session.model.modelId
+
   const requestBody = {
     parts: requestParts,
     ...(session.agent && { agent: session.agent }),
-    ...(session.model.providerId &&
-      session.model.modelId && {
-        model: {
-          providerID: session.model.providerId,
-          modelID: session.model.modelId,
-        },
-      }),
-    ...(session.model.providerId &&
-      session.model.modelId &&
+    ...(resolvedModel && {
+      model: {
+        providerID: resolvedModel.providerId,
+        modelID: resolvedModel.modelId,
+      },
+    }),
+    ...(isPassThrough &&
       (() => {
         const variant = getThinkingVariantToSend(instanceId, session.model)
         return variant ? { variant } : {}
@@ -242,6 +520,11 @@ async function executeCustomCommand(
   args: string,
 ): Promise<void> {
   const instance = instances().get(instanceId)
+  // Claude Code (Rust) runs its skills itself: "/name args" is a normal prompt to it.
+  if (instance && (preferences().useRustPlaygroundEngine || isLocalSessionId(sessionId))) {
+    await sendMessage(instanceId, sessionId, `/${commandName}${args.trim() ? ` ${args.trim()}` : ""}`)
+    return
+  }
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
   }
@@ -270,10 +553,22 @@ async function executeCustomCommand(
     body.agent = session.agent
   }
 
-  if (session.model.providerId && session.model.modelId) {
-    body.model = `${session.model.providerId}/${session.model.modelId}`
-    const variant = getThinkingVariantToSend(instanceId, session.model)
-    if (variant) body.variant = variant
+  // Resolve through the engine-boundary helper so claude-code-rust/* never
+  // reaches the OpenCode session.command payload. Variant is sent only on
+  // exact pass-through (unmapped model).
+  const resolvedModel = openCodeModelForSession(
+    session.model,
+    providers().get(instanceId) || [],
+    getRustCatalogModels(instanceId),
+  )
+  if (resolvedModel) {
+    body.model = `${resolvedModel.providerId}/${resolvedModel.modelId}`
+    const isPassThrough =
+      resolvedModel.providerId === session.model.providerId && resolvedModel.modelId === session.model.modelId
+    if (isPassThrough) {
+      const variant = getThinkingVariantToSend(instanceId, session.model)
+      if (variant) body.variant = variant
+    }
   }
 
   await requestData(
@@ -472,6 +767,13 @@ async function abortSessionOnce(instanceId: string, sessionId: string): Promise<
 async function abortSession(instanceId: string, sessionId: string): Promise<void> {
   log.info("abortSession", { instanceId, sessionId })
 
+  // A local session is stopped on the server: its own run (this tab's, or one a reloaded page is only watching), or,
+  // for a delegated task's session, that task alone; the run it belongs to goes on.
+  if (hasLocalEngineRun(instanceId, sessionId) || isLocalSessionId(sessionId)) {
+    await abortLocalEngineRun(instanceId, sessionId)
+    return
+  }
+
   const targets = await resolveSessionAbortTargets(instanceId, sessionId)
   log.info("abortSession targets", { instanceId, sessionId, targets })
 
@@ -525,6 +827,12 @@ async function updateSessionAgent(instanceId: string, sessionId: string, agent: 
     await setAgentModelPreference(instanceId, agent, nextModel)
   }
 
+  if (isLocalSessionId(sessionId)) {
+    await serverApi
+      .updateLocalSession(sessionId, { agent, ...(shouldApplyModel ? { model: nextModel } : {}) })
+      .catch((error) => log.warn("Failed to save local session agent", error))
+  }
+
   if (shouldApplyModel) {
     updateSessionInfo(instanceId, sessionId)
   }
@@ -555,16 +863,19 @@ async function updateSessionModel(
   }
   addRecentModelPreference(model)
 
+  if (isLocalSessionId(sessionId)) {
+    await serverApi.updateLocalSession(sessionId, { model }).catch((error) => log.warn("Failed to save local session model", error))
+  }
+
   updateSessionInfo(instanceId, sessionId)
 }
 
 async function renameSession(instanceId: string, sessionId: string, nextTitle: string): Promise<void> {
   const instance = instances().get(instanceId)
-  if (!instance || !instance.client) {
+  const isLocal = isLocalSessionId(sessionId)
+  if (!instance || (!instance.client && !isLocal)) {
     throw new Error("Instance not ready")
   }
-
-  const client = getRootClient(instanceId)
 
   const session = sessions().get(instanceId)?.get(sessionId)
   if (!session) {
@@ -576,14 +887,19 @@ async function renameSession(instanceId: string, sessionId: string, nextTitle: s
     throw new Error("Session title is required")
   }
 
-  await requestData(
-    client.session.update({
-      sessionID: sessionId,
-      ...(await getSessionWorkspacePayload(instanceId, sessionId)),
-      title: trimmedTitle,
-    }),
-    "session.update",
-  )
+  if (isLocal) {
+    await serverApi.updateLocalSession(sessionId, { title: trimmedTitle })
+  } else {
+    const client = getRootClient(instanceId)
+    await requestData(
+      client.session.update({
+        sessionID: sessionId,
+        ...(await getSessionWorkspacePayload(instanceId, sessionId)),
+        title: trimmedTitle,
+      }),
+      "session.update",
+    )
+  }
 
   withSession(instanceId, sessionId, (current) => {
     current.title = trimmedTitle
@@ -620,8 +936,25 @@ async function deleteMessagePart(instanceId: string, sessionId: string, messageI
 async function deleteMessage(instanceId: string, sessionId: string, messageId: string): Promise<void> {
   if (!instanceId || !sessionId || !messageId) return
   const instance = instances().get(instanceId)
+  if (isLocalSessionId(sessionId) || (instance && !instance.client)) {
+    if (hasLocalEngineRun(instanceId, sessionId)) {
+      throw new Error("Can't delete this message while Claude Code (Rust) is running. Stop it first, then try again.")
+    }
+    await serverApi.deleteLocalHistoryMessage(sessionId, messageId)
+    removeMessageV2(instanceId, messageId)
+    updateSessionInfo(instanceId, sessionId)
+    return
+  }
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
+  }
+
+  // An OpenCode session can hold Claude Code (Rust) turns, which CodeNomad keeps.
+  const local = await serverApi.deleteLocalHistoryMessage(sessionId, messageId).catch(() => null)
+  if (local?.deleted) {
+    removeMessageV2(instanceId, messageId)
+    updateSessionInfo(instanceId, sessionId)
+    return
   }
 
   const client = getRootClient(instanceId)
@@ -652,6 +985,7 @@ async function deleteMessage(instanceId: string, sessionId: string, messageId: s
 
 export {
   abortSession,
+  revertLocalEngineSession,
   deleteMessage,
   deleteMessagePart,
   executeCustomCommand,

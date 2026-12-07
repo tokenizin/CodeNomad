@@ -80,11 +80,7 @@ export function completeInstanceResourceFetch(instanceId: string, resource: stri
     return
   }
 
-  if (!isRecoverableFailure(error)) {
-    return
-  }
-
-  // Cool down the resource either way to avoid hammering a failing endpoint.
+  // Cool down on any failure (401, 500, tunnel, …) so empty-list effects do not poll forever.
   resourceBlockedUntil.set(key, Date.now() + RESOURCE_COOLDOWN_MS)
 
   // Only a genuine tunnel/gateway outage warrants a Mac-host restart request.
@@ -97,12 +93,16 @@ export function completeInstanceResourceFetch(instanceId: string, resource: stri
 }
 
 export function markBackendOnline(): void {
-  if (!backendOnline) {
-    log.info("Backend connectivity restored")
-  }
+  const wasOffline = !backendOnline
   backendOnline = true
-  resourceBlockedUntil.clear()
-  inFlight.clear()
+  // Only reset fetch cooldowns when recovering from a real outage. SSE reconnects
+  // call onOpen while already online — clearing blockedUntil there caused 500 storms
+  // on /instance/agent (cooldown wiped → immediate retry loop).
+  if (wasOffline) {
+    log.info("Backend connectivity restored")
+    resourceBlockedUntil.clear()
+    inFlight.clear()
+  }
 }
 
 export function markBackendOffline(reason: string): void {

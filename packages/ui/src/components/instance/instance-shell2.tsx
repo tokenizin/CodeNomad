@@ -17,7 +17,7 @@ import Toolbar from "@suid/material/Toolbar"
 import useMediaQuery from "@suid/material/useMediaQuery"
 import type { Instance } from "../../types/instance"
 import type { Command } from "../../lib/commands"
-import type { BackgroundProcess } from "../../../../server/src/api-types"
+import type { BackgroundProcess } from '@codenomad/api-types'
 import { keyboardRegistry, type KeyboardShortcut } from "../../lib/keyboard-registry"
 
 import { isOpen as isCommandPaletteOpen, hideCommandPalette, showCommandPalette } from "../../stores/command-palette"
@@ -36,6 +36,7 @@ import ContextMeter from "../context-meter"
 import { sseManager } from "../../lib/sse-manager"
 import { getLogger } from "../../lib/logger"
 import { serverApi } from "../../lib/api-client"
+import { UnderstandDashboardButton } from "./understand-dashboard-button"
 import { loadBackgroundProcesses } from "../../stores/background-processes"
 import { BackgroundProcessOutputDialog } from "../background-process-output-dialog"
 import PromptInput from "../prompt-input"
@@ -1071,6 +1072,8 @@ const InstanceShell2: Component<InstanceShellProps> = (props) => {
                             {rightAppBarButtonIcon()}
                           </IconButton>
                         </Show>
+
+                        <UnderstandDashboardButton projectRoot={props.instance.folder} />
                       </div>
                     </div>
 

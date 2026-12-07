@@ -11,16 +11,26 @@
  *     ↓
  *   browser   Web Speech API in the client — terminal tier, no server session
  *
- * `ornith` is a peer engine, not a tier: it is selected explicitly and is not in
- * the default chain, but an ornith failure descends into the chain from the top.
+ * `ornith` and `nomadworks-pma` are peer engines, not tiers: they are selected
+ * explicitly and are not in the default chain, but on failure they descend into
+ * the chain from the top.
  *
  * Override with VOICE_FALLBACK_CHAIN, e.g. "openai,local,browser".
  */
 
-export type VoiceEngine = "openai" | "deepgram" | "local" | "ornith" | "browser"
+export type VoiceEngine =
+  | "openai"
+  | "deepgram"
+  | "local"
+  | "ornith"
+  | "nomadworks-pma"
+  | "browser"
 
 /** Engines that can be selected explicitly but are not fallback tiers. */
-const NON_TIER_ENGINES: ReadonlySet<VoiceEngine> = new Set<VoiceEngine>(["ornith"])
+const NON_TIER_ENGINES: ReadonlySet<VoiceEngine> = new Set<VoiceEngine>([
+  "ornith",
+  "nomadworks-pma",
+])
 
 export const DEFAULT_VOICE_FALLBACK_CHAIN: VoiceEngine[] = [
   "openai",
@@ -40,6 +50,7 @@ const VALID_ENGINES: ReadonlySet<string> = new Set([
   "deepgram",
   "local",
   "ornith",
+  "nomadworks-pma",
   "browser",
 ])
 
@@ -185,6 +196,8 @@ export function isVoiceFallbackError(
       return matchesAny(m, LOCAL_FALLBACK_PATTERNS)
     case "ornith":
       return matchesAny(m, [...LOCAL_FALLBACK_PATTERNS, "ornith"])
+    case "nomadworks-pma":
+      return matchesAny(m, [...OPENAI_FALLBACK_PATTERNS, "xai", "grok", "x.ai"])
     default:
       return false
   }
@@ -204,6 +217,7 @@ const ENGINE_LABELS: Record<VoiceEngine, string> = {
   local: "local Whisper + Piper + Ollama",
   ornith: "Ornith",
   browser: "browser speech (Web Speech API)",
+  "nomadworks-pma": "NomadWorks PMA",
 }
 
 export function describeEngine(engine: VoiceEngine): string {
@@ -215,4 +229,28 @@ export function describeFallback(from: VoiceEngine, to: VoiceEngine, reason?: st
   const trimmed = reason?.trim()
   const because = trimmed ? ` (${trimmed.slice(0, 120)})` : ""
   return `${describeEngine(from)} unavailable${because} — switched to ${describeEngine(to)}.`
+}
+
+/**
+ * Engine each voice session's mic audio is routed to.
+ *
+ * Kept here rather than as a per-socket variable because the engine changes
+ * outside the socket handler: when a tier fails, the descent starts the next
+ * engine from an error callback. A socket-local variable stayed on the engine
+ * named in `voice_start`, so after a fallback audio kept going to the failed
+ * engine and nothing was transcribed.
+ */
+const activeVoiceEngines = new Map<string, VoiceEngine>()
+
+export function setActiveVoiceEngine(sessionId: string, engine: VoiceEngine): void {
+  activeVoiceEngines.set(sessionId, engine)
+}
+
+/** Defaults to `openai`, the engine a session uses before any `voice_start`. */
+export function getActiveVoiceEngine(sessionId: string): VoiceEngine {
+  return activeVoiceEngines.get(sessionId) ?? "openai"
+}
+
+export function clearActiveVoiceEngine(sessionId: string): void {
+  activeVoiceEngines.delete(sessionId)
 }

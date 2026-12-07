@@ -144,6 +144,48 @@ export interface Provider {
   defaultModelId?: string
 }
 
+// Model capability flags for UI display
+export interface ModelCapabilities {
+  tools: boolean
+  image: boolean
+  video: boolean
+  reasoning: boolean
+  audio: boolean
+  cloud: boolean
+}
+
+// Model health status from validation
+export type ModelStatus = 'available' | 'insufficient_funds' | 'error' | 'testing' | 'unknown'
+
+// Model availability (SCR-2026-12-04-001). Declared once here because the
+// server already imports these types, so cache / config / DB / picker share
+// one definition. Legacy ModelStatus stays for the Model Status table; the
+// availability gate reads `blocking()` only.
+export type AvailabilityReason =
+  | 'error'
+  | 'insufficient_funds'
+  | 'rate_limited'
+  | 'quota_exhausted'
+  | 'out_of_credits'
+  | null
+
+export type AvailabilitySource =
+  | 'openrouter_key'
+  | 'response_429'
+  | 'response_402'
+  | 'other'
+  | null
+
+export interface ModelAvailability {
+  status: 'available' | 'unavailable' | 'unknown'
+  reason: AvailabilityReason
+  availableAt: number | null      // absolute epoch ms; never a duration
+  retryAfterMs: number | null     // raw header value, kept for audit/debug
+  remainingCredits: number | null
+  checkedAt: number               // epoch ms of the probe, not SyncedModel.lastTested
+  source: AvailabilitySource
+}
+
 // Our client-specific Model interface (simplified version of SDK Model)
 export interface Model {
   id: string
@@ -159,4 +201,9 @@ export interface Model {
     input?: number
     output?: number
   }
+  capabilities?: ModelCapabilities
+  status?: ModelStatus
+  lastTested?: number
+  errorDetails?: string
+  availability?: ModelAvailability
 }

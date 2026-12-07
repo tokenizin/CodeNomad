@@ -3,10 +3,17 @@ import {
   isSelectablePrimaryAgent,
   mapSdkSessionRetry,
   mapSdkSessionStatus,
+  type ModelAvailability,
   type Session,
   type SessionStatus,
 } from "../types/session"
 import type { Message } from "../types/message"
+import { availabilityFromCachedModel } from "../lib/model-sync/availability"
+import {
+  cacheCapabilitiesFromRecord,
+  engineCapabilitiesFromSdk,
+  mergeCapabilities,
+} from "../lib/model-sync/capabilities"
 import type { Session as SDKSession, SessionListResponse } from "@opencode-ai/sdk/v2/client"
 
 import { instances } from "./instances"
@@ -43,12 +50,14 @@ import {
   clearSessionSearch,
   isLatestSessionSearch,
   setSessionSearchResults,
+  setSessionStatus,
 } from "./session-state"
 import { DEFAULT_MODEL_OUTPUT_LIMIT, getDefaultModel, isModelValid } from "./session-models"
 import { fetchLocalLlmProvider, mergeLocalLlmProviders } from "../lib/local-llm-providers"
 import { normalizeMessagePart } from "./message-v2/normalizers"
-import { updateSessionInfo } from "./message-v2/session-info"
+import { updateSessionInfo, updateSessionInfoForInstance } from "./message-v2/session-info"
 import { seedSessionMessagesV2, reconcilePendingPermissionsV2, reconcilePendingQuestionsV2 } from "./message-v2/bridge"
+import { attachedLocalSessions, getLocalRunAttacher } from "./local-run-attacher"
 import { messageStoreBus } from "./message-v2/bus"
 import { clearCacheForSession } from "../lib/global-cache"
 import {
@@ -62,6 +71,26 @@ import { getWorktreeSlugForSession, migrateLegacyWorktreeMapToSessionMetadata, p
 import { getOpenCodeWorkspaceIdForSession } from "./opencode-workspaces"
 import { hydrateSessionMetadataWithClient } from "./session-metadata"
 import { PROJECT_SESSION_LIST_LIMIT, buildProjectSessionListOptions } from "./session-list-options"
+import { serverApi } from "../lib/api-client"
+import {
+  catalogAgents,
+  catalogCommands,
+  catalogProvider,
+  historyToApiMessages,
+  isLocalSessionId,
+  liveTaskSessions,
+  localEngineRuns,
+  localRunKey,
+  RUST_DEFAULT_AGENT,
+  RUST_PROVIDER_ID,
+  type LocalSessionRecord,
+  type LocalWorkflowView,
+  workflowSessionRecord,
+  openCodeModelForSession,
+  type RustCatalog,
+  type RustCatalogModel,
+} from "../lib/local-engine"
+import { setCommands } from "./commands"
 
 const log = getLogger("api")
 
@@ -199,8 +228,242 @@ async function ensureV2ParentChainsLoaded(instanceId: string, apiSessions: SDKSe
   })
 }
 
+/** Sessions we marked "working" because a local-engine run was still going on the server. */
+const pendingLocalRefresh = new Set<string>()
+
+// ---------------------------------------------------------------- local engine sessions
+// Sessions made while the local engine (Claude Code CLI / Rust) is on live in
+// CodeNomad's server, not OpenCode, so they work without an OpenCode instance.
+
+/** True when the server says work is going on in the session: a turn, a delegated task, or a workflow runner. */
+export function localRecordIsBusy(record: LocalSessionRecord): boolean {
+  return record.running === true || record.taskStatus === "running" || record.workflow?.status === "running"
+}
+
+function localRecordToSession(instanceId: string, record: LocalSessionRecord, existing?: Session): Session {
+  return {
+    id: record.id,
+    instanceId,
+    title: record.title || "New Session",
+    // Delegated tasks hang under the session (or task) that dispatched them, like OpenCode's subagent sessions.
+    parentId: record.parentId ?? null,
+    agent: existing?.agent || record.agent || "",
+    model: existing?.model?.modelId ? existing.model : record.model ?? { providerId: "", modelId: "" },
+    status: existing?.status ?? (localRecordIsBusy(record) ? "working" : "idle"),
+    retry: existing?.retry ?? null,
+    idleSince: existing?.idleSince ?? null,
+    version: existing?.version || "0",
+    time: { created: record.createdAt, updated: record.updatedAt },
+    metadata: existing?.metadata,
+  } as Session
+}
+
+export function upsertLocalSessions(instanceId: string, records: LocalSessionRecord[]) {
+  setSessions((prev) => {
+    const next = new Map(prev)
+    const instanceSessions = new Map(next.get(instanceId) ?? new Map())
+    for (const record of records) {
+      instanceSessions.set(record.id, localRecordToSession(instanceId, record, instanceSessions.get(record.id)))
+    }
+    next.set(instanceId, instanceSessions)
+    return next
+  })
+  // Oldest first, so the newest ends up at the top of the list.
+  for (const record of [...records].sort((a, b) => a.updatedAt - b.updatedAt)) {
+    prependSessionListId(instanceId, record.id)
+  }
+  syncInstanceSessionIndicator(instanceId)
+  // After a reload the page is not streaming anything: follow each session the server says is busy, so its
+  // output appears and its badge clears when it ends. (Declared below; called only after the module has loaded.)
+  for (const record of records) {
+    if (record.running || record.watching) followLocalRuns(instanceId, record.id)
+  }
+}
+
+// ---------------------------------------------------------------- background workflows
+// The Product Manager starts a workflow and its turn ends; the Workflow Runner works in a session of its
+// own, and when it is done a notification message appears in the manager's session and gets a turn. That
+// happens on the server with nobody streaming it, so a page that knows a runner is at work looks at the
+// manager's history every few seconds until nothing is pending.
+
+/** Follows the session's runs live when the attach is there, else looks at its history every few seconds. */
+function followLocalRuns(instanceId: string, sessionId: string) {
+  const attacher = getLocalRunAttacher()
+  if (attacher) attacher(instanceId, sessionId)
+  else watchLocalWorkflows(instanceId, sessionId)
+}
+
+const WORKFLOW_WATCH_MS = 3000
+const workflowWatchers = new Map<string, ReturnType<typeof setTimeout>>()
+
+/** Lists the runner sessions a run just started, and watches the manager for their notifications. */
+export function registerLocalWorkflows(instanceId: string, folder: string, managerSessionId: string, workflows: LocalWorkflowView[]) {
+  if (workflows.length === 0) return
+  const records = workflows.map((w) => workflowSessionRecord({ ...w, managerSessionId }, folder))
+  upsertLocalSessions(instanceId, records)
+  for (const w of workflows) setSessionStatus(instanceId, w.sessionId, "working")
+  followLocalRuns(instanceId, managerSessionId)
+}
+
+/**
+ * Re-reads the manager's history while a background workflow of it is pending, and shows what arrives
+ * (the notification and the manager's turn on it). `runners`: sessions to mark idle when they stop.
+ */
+export function watchLocalWorkflows(instanceId: string, managerSessionId: string, runners: string[] = []) {
+  const key = `${instanceId}\u0000${managerSessionId}`
+  if (workflowWatchers.has(key)) return
+  const known = new Set(runners)
+  const poll = async () => {
+    workflowWatchers.delete(key)
+    // This tab's own run is streaming into the session: the stream shows it, and the next look comes after.
+    if (localEngineRuns.has(localRunKey(instanceId, managerSessionId))) {
+      scheduleNext()
+      return
+    }
+    try {
+      const state = await serverApi.fetchLocalEngineHistory(managerSessionId)
+      const shown = messageStoreBus.getOrCreate(instanceId).getSessionMessageIds(managerSessionId).length
+      // More saved messages than shown: the notification (and the turn on it) arrived.
+      if (state.messages.length > shown || state.running) {
+        await loadMessages(instanceId, managerSessionId, { force: true, skipChildren: true })
+      }
+      // Runners that are no longer working are idle in the list.
+      for (const runnerId of known) {
+        const runner = await serverApi.fetchLocalEngineHistory(runnerId).catch(() => null)
+        if (runner && !runner.running) {
+          setSessionStatus(instanceId, runnerId, "idle")
+          known.delete(runnerId)
+        }
+      }
+      if (state.watching || state.running) scheduleNext()
+    } catch {
+      // The server is unreachable for a moment: try again.
+      scheduleNext()
+    }
+  }
+  // loadMessages may have started a watcher of its own meanwhile; one is enough.
+  const scheduleNext = () => {
+    if (!workflowWatchers.has(key)) workflowWatchers.set(key, setTimeout(poll, WORKFLOW_WATCH_MS))
+  }
+  scheduleNext()
+}
+
+// ---------------------------------------------------------------- Claude Code (Rust) catalog
+// With the engine on, the agent picker, model picker and slash commands come
+// from the Rust agent itself (`--catalog`), the way OpenCode fills them.
+
+const rustCatalogs = new Map<string, RustCatalog>()
+/** One catalog request per workspace at a time; a failure is reused for a while. */
+const rustCatalogInFlight = new Map<string, Promise<RustCatalog | undefined>>()
+const rustCatalogFailures = new Map<string, { at: number; error: unknown }>()
+const RUST_CATALOG_RETRY_MS = 30_000
+
+function localEngineEnabled(): boolean {
+  return preferences().useRustPlaygroundEngine
+}
+
+/** The last catalog loaded for this workspace, if any. */
+function getRustCatalog(instanceId: string): RustCatalog | undefined {
+  return rustCatalogs.get(instanceId)
+}
+
+/** Raw Rust catalog models (with `detailsFrom`) for the engine-boundary helper. */
+function getRustCatalogModels(instanceId: string): RustCatalogModel[] {
+  return rustCatalogs.get(instanceId)?.models ?? []
+}
+
+/** Fills agents, models and slash commands from Claude Code (Rust). */
+async function loadRustCatalog(instanceId: string, options?: { fresh?: boolean }): Promise<RustCatalog | undefined> {
+  const inFlight = rustCatalogInFlight.get(instanceId)
+  if (inFlight && !options?.fresh) return inFlight
+  const failure = rustCatalogFailures.get(instanceId)
+  if (failure && !options?.fresh && Date.now() - failure.at < RUST_CATALOG_RETRY_MS) throw failure.error
+  const promise = fetchRustCatalogFor(instanceId, options).finally(() => rustCatalogInFlight.delete(instanceId))
+  rustCatalogInFlight.set(instanceId, promise)
+  return promise
+}
+
+async function fetchRustCatalogFor(instanceId: string, options?: { fresh?: boolean }): Promise<RustCatalog | undefined> {
+  const instance = instances().get(instanceId)
+  if (!instance?.folder) return undefined
+  try {
+    const catalog = await serverApi.fetchLocalEngineCatalog(instance.folder, options)
+    rustCatalogs.set(instanceId, catalog)
+    setAgents((prev) => {
+      const next = new Map(prev)
+      next.set(instanceId, catalogAgents(catalog))
+      return next
+    })
+    setProviders((prev) => {
+      const next = new Map(prev)
+      next.set(instanceId, [catalogProvider(catalog)] as any)
+      return next
+    })
+    // Context sizes just arrived: sessions computed before this showed "Avail --".
+    updateSessionInfoForInstance(instanceId)
+    setCommands(instanceId, catalogCommands(catalog) as any)
+    rustCatalogFailures.delete(instanceId)
+    return catalog
+  } catch (error) {
+    rustCatalogFailures.set(instanceId, { at: Date.now(), error })
+    log.warn("Failed to load the Claude Code (Rust) catalog", { instanceId, error })
+    // Still mark agents as fetched so pickers show "none" rather than spinning.
+    setAgents((prev) => (prev.has(instanceId) ? prev : new Map(prev).set(instanceId, [])))
+    throw error
+  }
+}
+
+/** Sessions plus catalog, for a workspace whose OpenCode isn't running. */
+async function hydrateLocalEngine(instanceId: string): Promise<void> {
+  const results = await Promise.allSettled([
+    fetchLocalSessions(instanceId),
+    localEngineEnabled() ? loadRustCatalog(instanceId) : Promise.resolve(undefined),
+  ])
+  for (const result of results) {
+    if (result.status === "rejected") log.warn("Local engine hydrate step failed", { instanceId, error: result.reason })
+  }
+}
+
+/** Default model for a new local session: the agent's own, else the endpoint's default. */
+function defaultRustModel(instanceId: string, agent?: string): { providerId: string; modelId: string } {
+  const catalog = rustCatalogs.get(instanceId)
+  const agentModel = agent ? catalog?.agents.find((a) => a.name === agent)?.model : undefined
+  const modelId = agentModel || catalog?.model || ""
+  return modelId ? { providerId: RUST_PROVIDER_ID, modelId } : { providerId: "", modelId: "" }
+}
+
+/** Loads this workspace's local-engine sessions into the session list. */
+async function fetchLocalSessions(instanceId: string): Promise<void> {
+  const instance = instances().get(instanceId)
+  if (!instance?.folder) return
+  const { sessions: records } = await serverApi.listLocalSessions(instance.folder, { tasks: true })
+  if (records.length > 0) upsertLocalSessions(instanceId, records)
+}
+
+async function createLocalSessionForInstance(instanceId: string, agent?: string): Promise<Session> {
+  const instance = instances().get(instanceId)
+  if (!instance?.folder) {
+    throw new Error("Instance not ready")
+  }
+  if (!rustCatalogs.has(instanceId)) await loadRustCatalog(instanceId).catch(() => undefined)
+  const chosenAgent = agent || preferences().rustPlaygroundDefaultAgent || RUST_DEFAULT_AGENT
+  const model = defaultRustModel(instanceId, chosenAgent)
+  const record = await serverApi.createLocalSession({
+    folder: instance.folder,
+    agent: chosenAgent,
+    ...(model.modelId ? { model } : {}),
+  })
+  upsertLocalSessions(instanceId, [record])
+  return sessions().get(instanceId)?.get(record.id) ?? localRecordToSession(instanceId, record)
+}
+
 async function fetchSessions(instanceId: string, options?: { reset?: boolean }): Promise<void> {
   const instance = instances().get(instanceId)
+  if (instance && !instance.client) {
+    // OpenCode isn't running: local-engine sessions still load.
+    await fetchLocalSessions(instanceId)
+    return
+  }
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
   }
@@ -288,6 +551,8 @@ async function fetchSessions(instanceId: string, options?: { reset?: boolean }):
     }
 
     setSessionPage(instanceId, rootIds, false, options?.reset ?? true)
+
+    await fetchLocalSessions(instanceId).catch((error) => log.warn("Failed to load local engine sessions", { instanceId, error }))
 
     syncInstanceSessionIndicator(instanceId)
 
@@ -424,6 +689,9 @@ function toClientSessionV2(instanceId: string, apiSession: SDKSession, existingS
 }
 
 async function createSession(instanceId: string, agent?: string): Promise<Session> {
+  if (preferences().useRustPlaygroundEngine) {
+    return createLocalSessionForInstance(instanceId, agent)
+  }
   const instance = instances().get(instanceId)
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
@@ -462,9 +730,14 @@ async function createSession(instanceId: string, agent?: string): Promise<Sessio
       createBody.agent = selectedAgent
     }
     if (isModelValid(instanceId, defaultModel)) {
-      createBody.model = {
-        providerID: defaultModel.providerId,
-        id: defaultModel.modelId,
+      // Resolve through the engine-boundary helper so a stale rust model never
+      // reaches the OpenCode session.create payload. Keep {providerID, id} shape.
+      const resolved = openCodeModelForSession(defaultModel, providers().get(instanceId) || [], getRustCatalogModels(instanceId))
+      if (resolved) {
+        createBody.model = {
+          providerID: resolved.providerId,
+          id: resolved.modelId,
+        }
       }
     }
 
@@ -567,6 +840,15 @@ async function forkSession(
   options?: { messageId?: string },
 ): Promise<Session> {
   const instance = instances().get(instanceId)
+  // Local sessions fork in CodeNomad; so does any session when OpenCode isn't running.
+  if (isLocalSessionId(sourceSessionId) || (instance && !instance.client)) {
+    const record = await serverApi.forkLocalSession(sourceSessionId, {
+      messageId: options?.messageId,
+      folder: instance?.folder,
+    })
+    upsertLocalSessions(instanceId, [record])
+    return sessions().get(instanceId)?.get(record.id) ?? localRecordToSession(instanceId, record)
+  }
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
   }
@@ -584,6 +866,8 @@ async function forkSession(
     client.session.fork(request),
     "session.fork",
   )
+  // Turns sent through Claude Code (Rust) live in CodeNomad; bring them along.
+  await serverApi.copyLocalHistory(sourceSessionId, info.id, options?.messageId).catch(() => undefined)
   const forkedSession = {
     id: info.id,
     instanceId,
@@ -652,11 +936,10 @@ async function forkSession(
 
 async function deleteSession(instanceId: string, sessionId: string): Promise<void> {
   const instance = instances().get(instanceId)
-  if (!instance || !instance.client) {
+  const isLocal = isLocalSessionId(sessionId)
+  if (!instance || (!instance.client && !isLocal)) {
     throw new Error("Instance not ready")
   }
-
-  const client = getRootClient(instanceId)
 
   const deletingSession = sessions().get(instanceId)?.get(sessionId)
 
@@ -669,8 +952,13 @@ async function deleteSession(instanceId: string, sessionId: string): Promise<voi
   })
 
   try {
-    log.info(`[HTTP] DELETE /session.delete for instance ${instanceId}`, { sessionId })
-    await requestData(client.session.delete({ sessionID: sessionId, ...(await getSessionWorkspacePayload(instanceId, sessionId)) }), "session.delete")
+    if (isLocal) {
+      await serverApi.deleteLocalSession(sessionId)
+    } else {
+      const client = getRootClient(instanceId)
+      log.info(`[HTTP] DELETE /session.delete for instance ${instanceId}`, { sessionId })
+      await requestData(client.session.delete({ sessionID: sessionId, ...(await getSessionWorkspacePayload(instanceId, sessionId)) }), "session.delete")
+    }
 
     setSessions((prev) => {
       const next = new Map(prev)
@@ -736,6 +1024,10 @@ async function deleteSession(instanceId: string, sessionId: string): Promise<voi
 }
 
 async function fetchAgents(instanceId: string): Promise<void> {
+  if (localEngineEnabled()) {
+    await loadRustCatalog(instanceId)
+    return
+  }
   const instance = instances().get(instanceId)
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
@@ -771,11 +1063,25 @@ async function fetchAgents(instanceId: string): Promise<void> {
     completeInstanceResourceFetch(instanceId, "agents")
   } catch (error) {
     log.error("Failed to fetch agents:", error)
+    // Mark as fetched so AgentSelector does not treat "error" as "never tried".
+    setAgents((prev) => {
+      if (prev.has(instanceId)) return prev
+      const next = new Map(prev)
+      next.set(instanceId, [])
+      return next
+    })
     completeInstanceResourceFetch(instanceId, "agents", error)
   }
 }
 
 async function fetchProviders(instanceId: string): Promise<void> {
+  if (localEngineEnabled()) {
+    // fetchAgents loads the same catalog. A second call (e.g. after a model
+    // sync) reloads it so new context / capability data reaches the picker;
+    // the server keeps the agent's own catalog cached, so this is cheap.
+    await loadRustCatalog(instanceId)
+    return
+  }
   const instance = instances().get(instanceId)
   if (!instance || !instance.client) {
     throw new Error("Instance not ready")
@@ -785,29 +1091,63 @@ async function fetchProviders(instanceId: string): Promise<void> {
     return
   }
 
-  const rootClient = getRootClient(instanceId)
-
   try {
-    log.info(`[HTTP] GET /config.providers for instance ${instanceId}`)
-    // Do not PATCH /config to sync Ollama models: PATCH does not persist into the
-    // project provider layer and used to spam console 400s. Client merge intersects
-    // OpenCode catalog keys with live /api/tags so the picker never offers a tag
-    // OpenCode getModel cannot resolve (ProviderModelNotFoundError).
-    const response = await rootClient.config.providers()
-    if (!response.data) return
+    // SCR-2026-12-05-001 (T5): fetch providers through the CodeNomad redacting
+    // wrapper (`GET /api/local-engine/providers`) instead of the raw engine SDK
+    // route, so the live `opencode` API key never reaches the browser for
+    // non-owner callers. Owners receive raw values; the wrapper preserves key
+    // presence (`hasKey`) so the UI can still show "configured".
+    log.info(`[HTTP] GET /api/local-engine/providers for instance ${instanceId}`)
+    const response = await serverApi.fetchEngineProviders(instanceId)
+    if (!response.providers) return
 
-    const providerList = response.data.providers.map((provider) => ({
+    // Fetch cached model sync results (capabilities, status) in parallel
+    let syncModelMap: Record<string, {
+      capabilities: Record<string, boolean>
+      status: string
+      errorDetails?: string
+      lastTested: number
+      availability?: ModelAvailability
+    }> = {}
+    try {
+      const syncResp = await fetch("/api/model-sync/cached")
+      if (syncResp.ok) {
+        const syncData = await syncResp.json()
+        syncModelMap = syncData.modelMap ?? {}
+      }
+    } catch {
+      // Non-fatal — sync data is optional enhancement
+    }
+
+    const providerList = response.providers.map((provider) => ({
       id: provider.id,
       name: provider.name,
-      defaultModelId: response.data?.default?.[provider.id],
-      models: Object.entries(provider.models).map(([id, model]) => ({
-        id,
-        name: model.name,
-        providerId: provider.id,
-        limit: model.limit,
-        cost: model.cost,
-        variantKeys: Object.keys(model.variants ?? {}),
-      })),
+      defaultModelId: response.default?.[provider.id],
+      models: Object.entries(provider.models).map(([id, model]) => {
+        const syncKey = `${provider.id}/${id}`
+        const syncEntry = syncModelMap[syncKey]
+        return {
+          id,
+          name: model.name,
+          providerId: provider.id,
+          limit: model.limit,
+          cost: model.cost,
+          variantKeys: Object.keys(model.variants ?? {}),
+          // SCR-2026-12-05-001: engine `/config/providers` `model.capabilities`
+          // is the PRIMARY capability source; the model-sync cache is ADDITIVE
+          // (refines flags the engine left unset, never downgrades engine true).
+          // A missing cache entry MUST NOT erase engine capabilities (I-1).
+          capabilities: mergeCapabilities(
+            engineCapabilitiesFromSdk(model.capabilities),
+            cacheCapabilitiesFromRecord(syncEntry?.capabilities),
+          ),
+          status: syncEntry?.status as any,
+          lastTested: syncEntry?.lastTested,
+          errorDetails: syncEntry?.errorDetails,
+          // T6: carry the cache's availability record unchanged into Model.
+          availability: availabilityFromCachedModel(syncEntry),
+        }
+      }),
     }))
 
     const localProvider = await fetchLocalLlmProvider()
@@ -818,6 +1158,7 @@ async function fetchProviders(instanceId: string): Promise<void> {
       next.set(instanceId, mergedProviders)
       return next
     })
+    updateSessionInfoForInstance(instanceId)
     completeInstanceResourceFetch(instanceId, "providers")
   } catch (error) {
     log.error("Failed to fetch providers:", error)
@@ -860,11 +1201,10 @@ async function loadMessages(
   }
 
   const instance = instances().get(instanceId)
-  if (!instance || !instance.client) {
+  const isLocal = isLocalSessionId(sessionId)
+  if (!instance || (!instance.client && !isLocal)) {
     throw new Error("Instance not ready")
   }
-
-  const client = getRootClient(instanceId)
 
   const instanceSessions = sessions().get(instanceId)
   const session = instanceSessions?.get(sessionId)
@@ -882,15 +1222,62 @@ async function loadMessages(
   setSessionMessagesLoadError(instanceId, sessionId, null)
 
   try {
-    log.info(`[HTTP] GET /session.${"messages"} for instance ${instanceId}`, { sessionId })
-    const apiMessages = await requestData<any[]>(
-      client.session.messages({ sessionID: sessionId, ...(await getSessionWorkspacePayload(instanceId, sessionId)) }),
-      "session.messages",
-    )
+    let apiMessages: any[]
+    let runningElsewhere = false
+    let watchingWorkflows = false
+    if (isLocal) {
+      const { messages, running, watching } = await serverApi.fetchLocalEngineHistory(sessionId)
+      apiMessages = historyToApiMessages(sessionId, messages)
+      runningElsewhere = Boolean(running)
+      watchingWorkflows = Boolean(watching)
+    } else {
+      const client = getRootClient(instanceId)
+      log.info(`[HTTP] GET /session.${"messages"} for instance ${instanceId}`, { sessionId })
+      apiMessages = await requestData<any[]>(
+        client.session.messages({ sessionID: sessionId, ...(await getSessionWorkspacePayload(instanceId, sessionId)) }),
+        "session.messages",
+      )
+      // Turns sent through the local engine are saved by CodeNomad, not OpenCode.
+      const local = await serverApi.fetchLocalEngineHistory(sessionId).catch(() => null)
+      runningElsewhere = Boolean(local?.running)
+      watchingWorkflows = Boolean(local?.watching)
+      if (Array.isArray(apiMessages) && local?.messages.length) {
+        const known = new Set(apiMessages.map((m: any) => (m.info || m)?.id))
+        const extra = historyToApiMessages(sessionId, local.messages).filter((m) => !known.has(m.info.id))
+        apiMessages = [...apiMessages, ...extra].sort(
+          (a: any, b: any) => ((a.info || a)?.time?.created ?? 0) - ((b.info || b)?.time?.created ?? 0),
+        )
+      }
+    }
 
     if (!Array.isArray(apiMessages)) {
       return
     }
+
+    // A local-engine run started before a reload is still going on the server:
+    // show it as working and pick up the reply once it's saved.
+    // (A task session being fed live by this tab's own run is not "elsewhere" and must not be reset to idle.)
+    if (!localEngineRuns.has(localRunKey(instanceId, sessionId)) && !liveTaskSessions.has(sessionId) && !attachedLocalSessions.has(sessionId)) {
+      if (runningElsewhere) {
+        setSessionStatus(instanceId, sessionId, "working")
+        const attacher = getLocalRunAttacher()
+        if (attacher) {
+          // Follow the run live (it is replayed from its start); the history is reloaded when it ends.
+          attacher(instanceId, sessionId)
+        } else {
+          setTimeout(() => {
+            void loadMessages(instanceId, sessionId, { force: true, skipChildren: true }).catch(() => undefined)
+          }, 3000)
+        }
+      } else if (sessions().get(instanceId)?.get(sessionId)?.status === "working" && (isLocal || pendingLocalRefresh.has(sessionId))) {
+        setSessionStatus(instanceId, sessionId, "idle")
+      }
+      if (runningElsewhere) pendingLocalRefresh.add(sessionId)
+      else pendingLocalRefresh.delete(sessionId)
+    }
+
+    // A background workflow of this session is still working (the page was reloaded meanwhile): keep looking for its notification.
+    if (watchingWorkflows) followLocalRuns(instanceId, sessionId)
 
     setSessionMessagesLoadError(instanceId, sessionId, null)
 
@@ -953,6 +1340,16 @@ async function loadMessages(
       modelID = defaultModel.modelId
     }
 
+    // Resolve the re-seeded model through the engine-boundary helper so a stale
+    // claude-code-rust/* selection from history cannot re-seed after an engine
+    // toggle. Fall back to the existing session model when the helper drops it.
+    const historyModel = providerID && modelID ? { providerId: providerID, modelId: modelID } : undefined
+    const resolvedHistoryModel = openCodeModelForSession(
+      historyModel,
+      providers().get(instanceId) || [],
+      getRustCatalogModels(instanceId),
+    )
+
     setSessions((prev) => {
       const next = new Map(prev)
       const nextInstanceSessions = next.get(instanceId)
@@ -968,7 +1365,7 @@ async function loadMessages(
       const updatedSession = {
         ...existingSession,
         agent: agentName || existingSession.agent,
-        model: providerID && modelID ? { providerId: providerID, modelId: modelID } : existingSession.model,
+        model: resolvedHistoryModel ?? existingSession.model,
       }
 
       nextInstanceSessions.set(sessionId, updatedSession)
@@ -1037,6 +1434,11 @@ export {
   fetchProviders,
 
   fetchSessions,
+  fetchLocalSessions,
+  getRustCatalog,
+  getRustCatalogModels,
+  hydrateLocalEngine,
+  loadRustCatalog,
   loadMoreSessions,
   searchSessions,
   forkSession,

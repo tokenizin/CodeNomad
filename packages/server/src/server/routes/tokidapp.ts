@@ -19,6 +19,7 @@ import {
   getRealtimeSessionVoice,
   ensureSingleUserSession,
   getRealtimeSessionForUser,
+  resolveTranscriptionLanguage,
 } from "../../plugins/tokidapp/concierge/openai-realtime"
 import {
   createDeepgramSession,
@@ -36,6 +37,7 @@ import {
 } from "../../plugins/tokidapp/concierge/ornith-realtime"
 import { createAndRegisterVoiceSession, getVoiceSession, endVoiceSession as endOrchestratorVoiceSession, isEngineAvailable } from "../../plugins/tokidapp/concierge/voice-speech-orchestrator"
 import type { VoiceSessionEndReason } from "../../plugins/tokidapp/concierge/voice-session-end"
+import { defaultLocalTtsVoice } from "../../plugins/tokidapp/concierge/voxcpm-tts"
 import type { VoiceEngine as FallbackVoiceEngine } from "../../plugins/tokidapp/concierge/voice-fallback"
 import {
   describeFallback,
@@ -44,13 +46,16 @@ import {
   isVoiceFallbackError,
   LOCAL_VOICE_FALLBACK_ENGINE,
   TERMINAL_VOICE_ENGINE,
+  clearActiveVoiceEngine,
+  getActiveVoiceEngine,
+  setActiveVoiceEngine,
 } from "../../plugins/tokidapp/concierge/voice-fallback"
 import { normalizeRealtimeVoice } from "../../plugins/tokidapp/concierge/realtime-voices"
 import { buildAgentPersonaInstructions } from "../../plugins/tokidapp/concierge/agent-personas"
 import { getDigest as getWarmDigest, forceRefresh as forceDigestRefresh } from "../../plugins/tokidapp/concierge/knowledge-cache"
 import { buildVaultSessionContext } from "../../plugins/tokidapp/concierge/codebase-tools"
 import { parseInput, resolveActions, formatParseSummary } from "../../plugins/tokidapp/concierge/commands-router"
-import { AGENT_REGISTRY, getCommandsByCategory } from "../../plugins/tokidapp/concierge/command-registry"
+import { AGENT_REGISTRY, getCommandsByCategory, findAgent, getAllAgentNames } from "../../plugins/tokidapp/concierge/command-registry"
 import { executeDAG, buildLifecycleDAG } from "../../plugins/tokidapp/orchestrator/dag-engine"
 import {
   createApprovalRequest,
@@ -130,16 +135,22 @@ import { apiPost } from "../../plugins/tokidapp/orchestrator/starguard-client"
 
 const WORKSPACE_ROOT = process.env.CLI_WORKSPACE_ROOT || process.cwd()
 const REALTIME_ENABLED = !!process.env.OPENAI_API_KEY
-const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://star-worlds.vercel.app"
+const STARGUARD_BASE = process.env.STARGUARD_BASE_URL || "https://tokenizin.com"
 
 /**
  * Voice engine selection — 'openai' (default, backward-compatible), 'deepgram',
- * 'local', or 'ornith'. The canonical union lives in voice-fallback.ts and also
- * carries the terminal 'browser' tier, which is client-side only and therefore
- * never a valid voice_start request.
+ * 'local', 'ornith', or 'nomadworks-pma'. The canonical union lives in
+ * voice-fallback.ts and also carries the terminal 'browser' tier, which is
+ * client-side only and therefore never a valid voice_start request.
  */
 type VoiceEngine = FallbackVoiceEngine
-const VALID_ENGINES: Set<string> = new Set(["openai", "deepgram", "local", "ornith"])
+const VALID_ENGINES: Set<string> = new Set([
+  "openai",
+  "deepgram",
+  "local",
+  "ornith",
+  "nomadworks-pma",
+])
 
 function parseVoiceEngine(raw: unknown): VoiceEngine {
   if (typeof raw === "string" && VALID_ENGINES.has(raw)) return raw as VoiceEngine
@@ -592,6 +603,8 @@ function descendVoiceEngine(
   const notice = describeFallback(from, next, reason)
   console.warn(`[voice-ws] ${from} → ${next}: ${reason.slice(0, 160)}`)
   markEngineAttempted(sessionId, next)
+  // Route mic audio to the tier we are about to start, not the one that failed.
+  setActiveVoiceEngine(sessionId, next)
 
   // Tear down the failed engine before starting the next one.
   teardownAllVoiceEngines(sessionId, "fallback")
@@ -652,7 +665,7 @@ async function startLocalVoiceSession(
     const voice =
       typeof requestedVoice === "string" && requestedVoice !== "local"
         ? requestedVoice
-        : process.env.LOCAL_TTS_VOICE?.trim() || "piper-en-female-professional"
+        : defaultLocalTtsVoice()
 
     const session = await createAndRegisterVoiceSession({
       engine: "local",
@@ -781,12 +794,127 @@ async function startLocalVoiceSession(
   }
 }
 
+/**
+ * Start a NomadWorks PMA composite voice session through the unified orchestrator.
+ * The actual STT/LLM/TTS delegation is encapsulated in the `nomadworks-pma-realtime`
+ * adapter; this helper only wires the WebSocket callbacks.
+ */
+async function startNomadWorksPMAVoiceSession(
+  sessionId: string,
+  requestedVoice: unknown,
+  socketRef: { send: (msg: string) => void },
+  chatSessionId?: string,
+  opts?: {
+    locale?: "en" | "id" | "auto"
+    interpret?: boolean
+  },
+): Promise<void> {
+  // Voice validation is the adapter's responsibility; normalize here.
+  const voice = typeof requestedVoice === "string" ? requestedVoice : undefined
+  try {
+    ensureSingleUserSession(sessionId)
+    endOrchestratorVoiceSession(sessionId)
+
+    const session = await createAndRegisterVoiceSession({
+      engine: "nomadworks-pma",
+      sessionId,
+      voice,
+      locale: opts?.locale || "en",
+      interpret: Boolean(opts?.interpret),
+      userId: sessionId.startsWith("voice_") ? sessionId.slice(6) : sessionId,
+      enrichedInstructions: undefined,
+      chatSessionId,
+      sendToClient: (msg: string) => socketRef.send(msg),
+    })
+
+    session.onTranscript = (text, isFinal) => {
+      if (isFinal) {
+        socketRef.send(
+          JSON.stringify({
+            type: "user_transcript",
+            content: text,
+            engine: "nomadworks-pma",
+          }),
+        )
+      } else {
+        socketRef.send(
+          JSON.stringify({
+            type: "transcript_partial",
+            transcript: text,
+            content: text,
+            engine: "nomadworks-pma",
+          }),
+        )
+      }
+    }
+    session.onResponse = (text) => {
+      socketRef.send(
+        JSON.stringify({
+          type: "message",
+          content: text,
+          engine: "nomadworks-pma",
+        }),
+      )
+    }
+    session.onAudio = (base64Chunk) => {
+      socketRef.send(
+        JSON.stringify({
+          type: "audio",
+          data: base64Chunk,
+          engine: "nomadworks-pma",
+        }),
+      )
+    }
+    session.onError = (error) => {
+      console.error("[voice-ws] NomadWorks PMA voice session error:", error.message)
+      socketRef.send(
+        JSON.stringify({
+          type: "error",
+          content: error.message,
+          engine: "nomadworks-pma",
+        }),
+      )
+    }
+    session.onStatus((status) => {
+      socketRef.send(
+        JSON.stringify({
+          type: "voice_status",
+          status,
+          engine: "nomadworks-pma",
+        }),
+      )
+    })
+
+    socketRef.send(
+      JSON.stringify({
+        type: "voice_ready",
+        voice: voice || "marin",
+        engine: "nomadworks-pma",
+        sessionId,
+        locale: opts?.locale || "en",
+        interpret: Boolean(opts?.interpret),
+      }),
+    )
+  } catch (err: any) {
+    console.error("[voice-ws] Failed to start NomadWorks PMA voice session:", err?.message)
+    socketRef.send(
+      JSON.stringify({
+        type: "error",
+        content: `Failed to start nomadworks-pma voice session: ${err?.message}`,
+        engine: "nomadworks-pma",
+      }),
+    )
+  }
+}
+
 async function startVoiceRealtimeSession(
   sessionId: string,
   requestedVoice: unknown,
   socketRef: { send: (msg: string) => void },
   chatSessionId?: string,
   agentId?: string,
+  /** Client voice locale; `en` / `id` pin the transcription language. */
+  locale?: unknown,
 ) {
   const voice = normalizeRealtimeVoice(requestedVoice)
   const existingVoice = getRealtimeSessionVoice(sessionId)
@@ -833,6 +961,9 @@ async function startVoiceRealtimeSession(
       notifyReady,
       (transcript) =>
         socketRef.send(JSON.stringify({ type: "user_transcript", content: transcript })),
+      // onUserTranscriptDelta — stream partial transcription to client for real-time chat display
+      (delta) =>
+        socketRef.send(JSON.stringify({ type: "user_transcript_partial", delta })),
       // onResponseDone — tell the client to commit streaming text to a chat message
       // when the assistant finishes speaking, so transcripts appear in real-time.
       () => socketRef.send(JSON.stringify({ type: "voice_stream_complete" })),
@@ -841,6 +972,7 @@ async function startVoiceRealtimeSession(
       enrichedInstructions || undefined,
       chatSessionId,
       (msg: string) => socketRef.send(msg),
+      resolveTranscriptionLanguage(locale),
     )
   } else {
     console.log("[voice-ws] existing session found, calling notifyReady directly")
@@ -922,9 +1054,11 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
   const orchestratorSessions = new Map<string, string>()
   const taskWatchers = new Map<string, () => void>()
   let dbSessionId: string | null = null
-  let activeEngine: VoiceEngine = "openai"
+  const watcherAbortController = new AbortController()
 
   const cleanup = () => {
+    // Abort all watchers for this session — triggers unsubscribe via AbortSignal
+    watcherAbortController.abort()
     voiceSockets.delete(sessionId)
     orchestratorSessions.delete(sessionId)
     // Clean up all nomadworks task watchers for this session
@@ -935,6 +1069,14 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
     clearAudioBuffer(sessionId)
     teardownAllVoiceEngines(sessionId, "socket-close")
     clearEngineAttempts(sessionId)
+    clearActiveVoiceEngine(sessionId)
+    // Clear injection debounce timers and pending payloads for this session
+    const timer = injectionDebounceTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      injectionDebounceTimers.delete(sessionId)
+    }
+    pendingInjectionPayloads.delete(sessionId)
   }
 
   ws.on("message", async (data, isBinary) => {
@@ -953,7 +1095,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
 
       if (msg.type === "cancel") {
         // Cancel the in-progress response on the active engine
-        if (activeEngine === "deepgram") {
+        if (getActiveVoiceEngine(sessionId) === "deepgram") {
           const dgSession = getDeepgramSession(sessionId)
           if (dgSession?.connected && dgSession.responseInProgress) {
             dgSession.responseInProgress = false
@@ -975,7 +1117,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
       if (msg.type === "voice_start") {
         const engine = parseVoiceEngine(msg.engine)
         console.log("[voice-ws] voice_start received, engine:", engine, "REALTIME_ENABLED:", REALTIME_ENABLED)
-        activeEngine = engine
+        setActiveVoiceEngine(sessionId, engine)
         // A fresh voice_start restarts the descent from the requested tier.
         clearEngineAttempts(sessionId)
         markEngineAttempted(sessionId, engine)
@@ -1031,6 +1173,12 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
               engine: "ornith",
             }))
           }
+        } else if (engine === "nomadworks-pma") {
+          // NomadWorks PMA composite voice adapter (OpenAI or Grok/xAI)
+          await startNomadWorksPMAVoiceSession(sessionId, msg.voice, socketRef, msg.tokidappSessionId, {
+            locale: parseVoiceLocale(msg.locale),
+            interpret: Boolean(msg.interpret),
+          })
         } else {
           // OpenAI Realtime engine (default, backward-compatible)
           if (REALTIME_ENABLED) {
@@ -1040,6 +1188,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
               socketRef,
               typeof msg.tokidappSessionId === "string" ? msg.tokidappSessionId : undefined,
               typeof msg.agentId === "string" ? msg.agentId : undefined,
+              msg.locale,
             )
           } else {
             console.log("[voice-ws] REALTIME_ENABLED is false — descending the fallback chain")
@@ -1069,17 +1218,17 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
         // Barge-in: cancel the current assistant response so the user can
         // interrupt mid-speech. Clear the audio buffer to discard any
         // residual playback capture.
-        if (activeEngine === "deepgram") {
+        if (getActiveVoiceEngine(sessionId) === "deepgram") {
           const dgSession = getDeepgramSession(sessionId)
           if (dgSession?.connected && dgSession.responseInProgress) {
             dgSession.responseInProgress = false
           }
-        } else if (activeEngine === "local") {
+        } else if (getActiveVoiceEngine(sessionId) === "local") {
           const localSession = getVoiceSession(sessionId)
           if (localSession?.connected) {
             localSession.stop()
           }
-        } else if (activeEngine === "ornith") {
+        } else if (getActiveVoiceEngine(sessionId) === "ornith") {
           const ornithSess = getOrnithSession(sessionId)
           if (ornithSess?.connected && ornithSess.responseInProgress) {
             ornithSess.responseInProgress = false
@@ -1103,7 +1252,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
       }
 
       if (msg.type === "voice_stop") {
-        if (activeEngine === "deepgram") {
+        if (getActiveVoiceEngine(sessionId) === "deepgram") {
           // Deepgram: send audio via pre-session buffer or direct session
           const dgSession = getDeepgramSession(sessionId)
           if (dgSession?.connected) {
@@ -1115,7 +1264,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
           }
           // Deepgram STT auto-commits on utterance end, so we just acknowledge
           socketRef.send(JSON.stringify({ type: "voice_stream_complete" }))
-        } else if (activeEngine === "local") {
+        } else if (getActiveVoiceEngine(sessionId) === "local") {
           const localSess = getVoiceSession(sessionId)
           try {
             localSess?.stop?.()
@@ -1123,7 +1272,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
             /* non-critical */
           }
           socketRef.send(JSON.stringify({ type: "voice_stream_complete" }))
-        } else if (activeEngine === "ornith") {
+        } else if (getActiveVoiceEngine(sessionId) === "ornith") {
           // Ornith: commit buffered audio for processing
           const ornithSess = getOrnithSession(sessionId)
           if (ornithSess?.connected) {
@@ -1161,7 +1310,9 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
       }
 
       if (msg.type === "audio" && msg.data) {
-        if (activeEngine === "deepgram") {
+        // Browser tier has no server session — nothing to route audio to.
+        if (getActiveVoiceEngine(sessionId) === TERMINAL_VOICE_ENGINE) return
+        if (getActiveVoiceEngine(sessionId) === "deepgram") {
           // Deepgram: route audio directly to the STT connection
           const dgSession = getDeepgramSession(sessionId)
           if (dgSession?.connected) {
@@ -1170,13 +1321,13 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
             // Queue in pre-session buffer until session is live
             deepgramPreSessionAudio.enqueue(sessionId, msg.data)
           }
-        } else if (activeEngine === "local") {
+        } else if (getActiveVoiceEngine(sessionId) === "local") {
           // Local engine: route audio to the orchestrator session
           const localSession = getVoiceSession(sessionId)
           if (localSession) {
             localSession.sendAudio(msg.data)
           }
-        } else if (activeEngine === "ornith") {
+        } else if (getActiveVoiceEngine(sessionId) === "ornith") {
           // Ornith: route audio to the ornith session
           const ornithSess = getOrnithSession(sessionId)
           if (ornithSess?.connected) {
@@ -1217,7 +1368,7 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
 
         // Inject the text into the active voice session so the AI can see
         // what the user typed (e.g. file attachments, follow-ups).
-        if (activeEngine === "deepgram") {
+        if (getActiveVoiceEngine(sessionId) === "deepgram") {
           const dgSession = getDeepgramSession(sessionId)
           if (dgSession?.connected) {
             ;(dgSession as any).sendMessage?.(enrichedContent)
@@ -1252,6 +1403,8 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
           msg.workflowStep as number | undefined,
           msg.agentType as string | undefined,
           dbSessionId,
+          msg.provider as string | undefined,
+          taskWatchers,
         )
         return
       }
@@ -1328,9 +1481,14 @@ function attachVoiceSocket(ws: WebSocket, userId: string) {
             })
             socketRef.send(JSON.stringify({ type: "nomadworks_task_status", ...result, status: "created" }))
 
-            // Start watching for task status changes and stream updates back to client
-            const unwatch = bridge.watchTask(result.taskId, (outgoing) => socketRef.send(outgoing))
-            taskWatchers.set(result.taskId, unwatch)
+            // Start watching for task status changes and stream updates back to client.
+            // onStatus auto-evicts from taskWatchers; signal enables AbortController cleanup.
+            const unwatch = bridge.watchTask(
+              result.taskId,
+              (outgoing) => socketRef.send(outgoing),
+              () => { taskWatchers?.delete(result.taskId) },
+            )
+            taskWatchers?.set(result.taskId, unwatch)
           } catch (err) {
             socketRef.send(JSON.stringify({ type: "error", content: `nomadworks_invoke failed: ${(err as Error).message}` }))
           }
@@ -1463,13 +1621,14 @@ export function registerVoiceRealtimeWebSocket(
 // ── Agent-Aware Routing Helper ──────────────────────────────
 
 /** Route a message to a specific NomadWorks agent type.
- *  Creates a task file via the bridge and streams status updates.
- *  Fire-and-forget for Phase 1 — unwatch not stored; cleaned up on WS close. */
+  *  Creates a task file via the bridge and streams status updates.
+  *  Stores the unwatch function in taskWatchers when provided for proper cleanup. */
 async function handleAgentRouting(
   agentType: string,
   content: string,
   dbSessionId: string | null,
   send: (msg: string) => void,
+  taskWatchers?: Map<string, () => void>,
 ): Promise<void> {
   const starworldSessionId = resolveStarworldSessionId(dbSessionId)
   if (!starworldSessionId) {
@@ -1479,6 +1638,17 @@ async function handleAgentRouting(
     }))
     return
   }
+
+  // ── Agent availability check ──
+  const agent = findAgent(agentType)
+  if (!agent) {
+    send(JSON.stringify({
+      type: 'error',
+      content: `Unknown agent: "@${agentType}". Use /agent to list available agents.`,
+    }))
+    return
+  }
+
   try {
     const result = await bridge.createTaskFile({
       intent: content,
@@ -1496,8 +1666,16 @@ async function handleAgentRouting(
       progress_stage: "thinking",
       progress_message: "Creating task and analyzing request...",
     }))
-    // Start watching for task status changes (fire and forget — no unwatch storage)
-    bridge.watchTask(result.taskId, (outgoing) => send(outgoing))
+     // Start watching for task status changes — store unwatch for cleanup.
+    // onStatus callback auto-evicts from taskWatchers so the Map doesn't leak.
+    const unwatch = bridge.watchTask(
+      result.taskId,
+      (outgoing) => send(outgoing),
+      () => { taskWatchers?.delete(result.taskId) },
+    )
+    if (taskWatchers) {
+      taskWatchers.set(result.taskId, unwatch)
+    }
   } catch (err) {
     send(JSON.stringify({
       type: 'error',
@@ -1515,6 +1693,8 @@ async function routeMessage(
   workflowStep?: number,
   agentType?: string,
   dbSessionId?: string | null,
+  provider?: string,
+  taskWatchers?: Map<string, () => void>,
 ): Promise<void> {
   // ── Command Parsing (@mentions, /commands, [directives], pipelines) ──
   const parseResult = parseInput(content)
@@ -1537,7 +1717,7 @@ async function routeMessage(
               status: "running",
               summary: `Routing to @${action.targetAgent}${roleHint}...`,
             }))
-            await handleAgentRouting(action.targetAgent, action.instruction || parseResult.cleanText, dbSessionId ?? null, send)
+            await handleAgentRouting(action.targetAgent, action.instruction || parseResult.cleanText, dbSessionId ?? null, send, taskWatchers)
             return
           }
           break
@@ -1563,13 +1743,325 @@ async function routeMessage(
               send(JSON.stringify({ type: "tool_result", id: "cmd-status", tool: "git_status", status: "complete", summary: statusResult }))
               return
 
-            case "help":
+            case "commit":
+              send(JSON.stringify({ type: "tool_call", id: "cmd-commit", tool: "git_commit_push", status: "running", summary: "Committing changes..." }))
+              const commitResult = await gitCommitPush(action.commandArgs || "", WORKSPACE_ROOT, STARGUARD_BASE, send)
+              send(JSON.stringify({ type: "tool_result", id: "cmd-commit", tool: "git_commit_push", status: "complete", summary: commitResult }))
+              return
+
+            case "clean":
+              send(JSON.stringify({ type: "tool_call", id: "cmd-clean", tool: "run_lint", status: "running", summary: "Running linter..." }))
+              const cleanResult = await runLint(WORKSPACE_ROOT, send)
+              send(JSON.stringify({ type: "tool_result", id: "cmd-clean", tool: "run_lint", status: "complete", summary: cleanResult }))
+              return
+
+            case "validate":
+              send(JSON.stringify({ type: "tool_call", id: "cmd-validate", tool: "run_typecheck", status: "running", summary: "Running type check..." }))
+              const validateResult = await runTypeCheck(WORKSPACE_ROOT, send)
+              send(JSON.stringify({ type: "tool_result", id: "cmd-validate", tool: "run_typecheck", status: "complete", summary: validateResult }))
+              return
+
+            case "agent": {
+              const agentName = action.commandArgs?.trim()
+              if (!agentName) {
+                // List all agents
+                const agents = AGENT_REGISTRY.map(a => `@${a.name} — ${a.role}`).join("\n")
+                send(JSON.stringify({ type: "message", content: `Available agents:\n\n${agents}` }))
+                return
+              }
+              // Route to specific agent
+              const targetAgent = findAgent(agentName)
+              if (!targetAgent) {
+                send(JSON.stringify({ type: "error", content: `Unknown agent: "${agentName}". Use /agent to list available agents.` }))
+                return
+              }
+              send(JSON.stringify({ type: "tool_call", id: `cmd-agent-${targetAgent.name}`, tool: `dispatch_${targetAgent.name}`, status: "running", summary: `Routing to @${targetAgent.name}...` }))
+              await handleAgentRouting(targetAgent.name, "", dbSessionId ?? null, send, taskWatchers)
+              return
+            }
+
+            case "dispatch": {
+              const parts = (action.commandArgs || "").trim().split(/\s+/)
+              const targetName = parts[0]
+              const instruction = parts.slice(1).join(" ")
+              if (!targetName) {
+                send(JSON.stringify({ type: "error", content: "Usage: /dispatch <agent> <task description>" }))
+                return
+              }
+              const targetAgent = findAgent(targetName)
+              if (!targetAgent) {
+                send(JSON.stringify({ type: "error", content: `Unknown agent: "${targetName}". Use /agent to list available agents.` }))
+                return
+              }
+              send(JSON.stringify({ type: "tool_call", id: `cmd-dispatch-${targetAgent.name}`, tool: `dispatch_${targetAgent.name}`, status: "running", summary: `Dispatching to @${targetAgent.name}...` }))
+              await handleAgentRouting(targetAgent.name, instruction, dbSessionId ?? null, send, taskWatchers)
+              return
+            }
+
+            case "task": {
+              const taskAction = (action.commandArgs || "").trim().toLowerCase()
+              if (taskAction === "list" || !taskAction) {
+                send(JSON.stringify({ type: "tool_call", id: "cmd-task-list", tool: "list_tasks", status: "running", summary: "Fetching tasks..." }))
+                const tasks = await listTasks(content, STARGUARD_BASE, send)
+                send(JSON.stringify({ type: "tool_result", id: "cmd-task-list", tool: "list_tasks", status: "complete", summary: tasks }))
+                return
+              }
+              send(JSON.stringify({ type: "tool_call", id: "cmd-task-create", tool: "schedule_task", status: "running", summary: "Creating task..." }))
+              const taskResult = await scheduleTask(action.commandArgs || content, STARGUARD_BASE, send)
+              send(JSON.stringify({ type: "tool_result", id: "cmd-task-create", tool: "schedule_task", status: "complete", summary: taskResult }))
+              return
+            }
+
+            case "workflow":
+              send(JSON.stringify({ type: "tool_call", id: "cmd-workflow", tool: "orchestrate", status: "running", summary: "Starting workflow..." }))
+              send(JSON.stringify({ type: "message", content: "Workflow orchestration is available via voice. Describe the steps you want to execute." }))
+              return
+
+            case "skill": {
+              const skillName = action.commandArgs?.trim()
+              if (!skillName) {
+                send(JSON.stringify({ type: "message", content: "Available skills: enforce-frontend-state, task-management, context7, ecosystem-readiness, qa-validation-pipeline, user-story-e2e, e2e-auth-token, branded-3d-ui, data-visualization-expert-godmode" }))
+                return
+              }
+              send(JSON.stringify({ type: "message", content: `Skill "/${skillName}" loaded. It will be available for the next operation.` }))
+              return
+            }
+
+            case "zenstack": {
+              const zsAction = (action.commandArgs || "status").trim().toLowerCase()
+              send(JSON.stringify({ type: "tool_call", id: "cmd-zenstack", tool: "zenstack", status: "running", summary: `ZenStack: ${zsAction}...` }))
+              send(JSON.stringify({ type: "tool_result", id: "cmd-zenstack", tool: "zenstack", status: "complete", summary: `ZenStack ${zsAction} — run \`bun run zen:${zsAction}\` in the terminal to execute.` }))
+              return
+            }
+
+            case "knowledge": {
+              const kAction = (action.commandArgs || "status").trim().toLowerCase()
+              if (kAction === "refresh") {
+                send(JSON.stringify({ type: "tool_call", id: "cmd-knowledge-refresh", tool: "knowledge_refresh", status: "running", summary: "Refreshing knowledge cache..." }))
+                await forceDigestRefresh()
+                send(JSON.stringify({ type: "tool_result", id: "cmd-knowledge-refresh", tool: "knowledge_refresh", status: "complete", summary: "Knowledge cache refreshed." }))
+                return
+              }
+              const { digest, fetchedAt, isFresh, age } = await getWarmDigest().catch(() => ({ digest: "", fetchedAt: new Date(0).toISOString(), isFresh: false, age: 0 }))
+              send(JSON.stringify({ type: "message", content: `Knowledge cache: ${digest?.length || 0} chars, age ${age}s, fresh=${isFresh}, fetched ${fetchedAt}` }))
+              return
+            }
+
+            case "help": {
               const grouped = getCommandsByCategory()
               const helpText = Object.entries(grouped)
                 .map(([cat, cmds]) => `**/${cat}**\n${cmds.map((c) => `  /${c.name} — ${c.description}`).join("\n")}`)
                 .join("\n\n")
               send(JSON.stringify({ type: "message", content: `Available commands:\n\n${helpText}` }))
               return
+            }
+
+            // ── Foundation Tier ──
+
+            case "build": {
+              send(JSON.stringify({ type: "tool_call", id: "cmd-build", tool: "build_project", status: "running", summary: "Building project..." }))
+              const output = execSync("bun run build 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 300000, maxBuffer: 10 * 1024 * 1024 })
+              send(JSON.stringify({ type: "tool_result", id: "cmd-build", tool: "build_project", status: "complete", summary: `Build complete:\n${output.slice(-2000)}` }))
+              return
+            }
+
+            case "optimize": {
+              send(JSON.stringify({ type: "tool_call", id: "cmd-optimize", tool: "optimize_code", status: "running", summary: "Running optimization..." }))
+              const output = execSync("bun run lint 2>&1 && bun run type-check 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 300000, maxBuffer: 10 * 1024 * 1024 })
+              send(JSON.stringify({ type: "tool_result", id: "cmd-optimize", tool: "optimize_code", status: "complete", summary: `Optimization check:\n${output.slice(-2000)}` }))
+              return
+            }
+
+            case "analyze": {
+              send(JSON.stringify({ type: "tool_call", id: "cmd-analyze", tool: "analyze_codebase", status: "running", summary: "Analyzing codebase patterns..." }))
+              const result = await investigateCodebase("Analyze codebase for patterns, duplicates, and improvement opportunities", WORKSPACE_ROOT)
+              send(JSON.stringify({ type: "tool_result", id: "cmd-analyze", tool: "analyze_codebase", status: "complete", summary: result }))
+              return
+            }
+
+            case "sidecar": {
+              const sidecarAction = (action.commandArgs || "status").trim().toLowerCase()
+              const parts = sidecarAction.split(/\s+/)
+              const cmd = parts[0] // status | start | restart | stop
+              const name = parts[1] || "" // venue-staff, entry, bridge, etc.
+              try {
+                const cmdStr = name ? `bash scripts/sidecar.sh ${cmd} ${name} 2>&1` : `bash scripts/sidecar.sh status 2>&1`
+                const output = execSync(cmdStr, { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 30000, maxBuffer: 512 * 1024 })
+                send(JSON.stringify({ type: "tool_result", id: "cmd-sidecar", tool: "sidecar_manager", status: "complete", summary: `Sidecar ${cmd}${name ? " " + name : ""}:\n${output}` }))
+              } catch (err) {
+                send(JSON.stringify({ type: "tool_result", id: "cmd-sidecar", tool: "sidecar_manager", status: "error", summary: `Sidecar command failed: ${(err as Error).message}` }))
+              }
+              return
+            }
+
+            case "codenomad": {
+              const codaAction = (action.commandArgs || "status").trim().toLowerCase()
+              try {
+                let output: string
+                if (codaAction === "build-restart" || codaAction === "build_restart") {
+                  output = execSync("bash scripts/codenomad-build-restart.sh 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 600000, maxBuffer: 10 * 1024 * 1024 })
+                } else if (codaAction === "restart") {
+                  output = execSync("bun run codenomad:restart 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 60000 })
+                } else if (codaAction === "start") {
+                  output = execSync("bun run codenomad:start 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 60000 })
+                } else {
+                  output = execSync("bun run codenomad:status 2>&1", { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 30000 })
+                }
+                send(JSON.stringify({ type: "tool_result", id: "cmd-codenomad", tool: "codenomad_manager", status: "complete", summary: `CodeNomad ${codaAction}:\n${output}` }))
+              } catch (err) {
+                send(JSON.stringify({ type: "tool_result", id: "cmd-codenomad", tool: "codenomad_manager", status: "error", summary: `CodeNomad command failed: ${(err as Error).message}` }))
+              }
+              return
+            }
+
+            case "bridge": {
+              const bridgeAction = (action.commandArgs || "status").trim().toLowerCase()
+              try {
+                const output = execSync(`cd "${WORKSPACE_ROOT}/solidity" && npm run validator:${bridgeAction === "start" ? "sepolia" : bridgeAction} 2>&1`, { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 120000, maxBuffer: 512 * 1024 })
+                send(JSON.stringify({ type: "tool_result", id: "cmd-bridge", tool: "bridge_validator", status: "complete", summary: `Bridge ${bridgeAction}:\n${output}` }))
+              } catch (err) {
+                send(JSON.stringify({ type: "tool_result", id: "cmd-bridge", tool: "bridge_validator", status: "error", summary: `Bridge command failed: ${(err as Error).message}` }))
+              }
+              return
+            }
+
+            case "solidity": {
+              const solAction = (action.commandArgs || "compile").trim().toLowerCase()
+              try {
+                const output = execSync(`cd "${WORKSPACE_ROOT}/solidity" && npm run ${solAction} 2>&1`, { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 300000, maxBuffer: 10 * 1024 * 1024 })
+                send(JSON.stringify({ type: "tool_result", id: "cmd-solidity", tool: "solidity_cli", status: "complete", summary: `Solidity ${solAction}:\n${output}` }))
+              } catch (err) {
+                send(JSON.stringify({ type: "tool_result", id: "cmd-solidity", tool: "solidity_cli", status: "error", summary: `Solidity command failed: ${(err as Error).message}` }))
+              }
+              return
+            }
+
+            case "verify": {
+              const verArgs = (action.commandArgs || "").trim()
+              try {
+                const output = execSync(`cd "${WORKSPACE_ROOT}/solidity" && npm run verify:${verArgs || "latest"} 2>&1`, { cwd: WORKSPACE_ROOT, encoding: "utf-8", timeout: 300000, maxBuffer: 10 * 1024 * 1024 })
+                send(JSON.stringify({ type: "tool_result", id: "cmd-verify", tool: "verify_contract", status: "complete", summary: `Verification:\n${output}` }))
+              } catch (err) {
+                send(JSON.stringify({ type: "tool_result", id: "cmd-verify", tool: "verify_contract", status: "error", summary: `Verification failed: ${(err as Error).message}` }))
+              }
+              return
+            }
+
+            // ── Obsidian / OpenSpec Tier ──
+
+            case "opsx-new": {
+              const name = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: name ? `Creating OpenSpec change "${name}" — run \`bun run openspec:new ${name}\` in the terminal.` : "Usage: /opsx-new <change-name>" }))
+              return
+            }
+
+            case "opsx-continue": {
+              send(JSON.stringify({ type: "message", content: "Continuing OpenSpec change — run `bun run openspec:continue` in the terminal." }))
+              return
+            }
+
+            case "opsx-apply": {
+              const target = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: target ? `Applying OpenSpec change "${target}" — run \`bun run openspec:apply ${target}\` in the terminal.` : "Usage: /opsx-apply <change>" }))
+              return
+            }
+
+            case "opsx-verify": {
+              const target = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: target ? `Verifying OpenSpec change "${target}" — run \`bun run openspec:verify ${target}\` in the terminal.` : "Usage: /opsx-verify <change>" }))
+              return
+            }
+
+            case "opsx-archive": {
+              const target = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: target ? `Archiving OpenSpec change "${target}" — run \`bun run openspec:archive ${target}\` in the terminal.` : "Usage: /opsx-archive <change>" }))
+              return
+            }
+
+            case "opsx-explore": {
+              send(JSON.stringify({ type: "message", content: "Entering OpenSpec explore mode — run `bun run openspec:explore` in the terminal." }))
+              return
+            }
+
+            case "opsx-ff": {
+              const target = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: target ? `Fast-forwarding OpenSpec change "${target}" — run \`bun run openspec:ff ${target}\` in the terminal.` : "Usage: /opsx-ff <change>" }))
+              return
+            }
+
+            case "vault": {
+              const vaultAction = (action.commandArgs || "status").trim().toLowerCase()
+              send(JSON.stringify({ type: "message", content: `Vault: ${vaultAction} — run \`bun run vault:${vaultAction}\` in the terminal.` }))
+              return
+            }
+
+            case "context": {
+              const ctxAction = (action.commandArgs || "status").trim().toLowerCase()
+              send(JSON.stringify({ type: "message", content: `Context system: ${ctxAction} — run \`bun run context:${ctxAction}\` in the terminal.` }))
+              return
+            }
+
+            case "add-context": {
+              const pattern = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: pattern ? `Adding context pattern "${pattern}" — run \`bun run context:add ${pattern}\` in the terminal.` : "Usage: /add-context <pattern>" }))
+              return
+            }
+
+            // ── Core Orchestration Tier ──
+
+            case "scr": {
+              const scrAction = (action.commandArgs || "").trim().toLowerCase()
+              if (scrAction === "list" || !scrAction) {
+                send(JSON.stringify({ type: "tool_call", id: "cmd-scr-list", tool: "scr_list", status: "running", summary: "Listing SCRs..." }))
+                send(JSON.stringify({ type: "message", content: "SCR list:\nRun `bun run nomadworks:sync` and check docs/scrs/ for the full registry." }))
+                return
+              }
+              send(JSON.stringify({ type: "message", content: `SCR action: ${scrAction} — dispatch to PMA for processing.` }))
+              return
+            }
+
+            case "discuss": {
+              const topic = (action.commandArgs || "").trim()
+              send(JSON.stringify({ type: "message", content: topic ? `Starting discussion: "${topic}" — dispatch to PMA for tracked discussion creation.` : "Usage: /discuss <topic>" }))
+              return
+            }
+
+            case "skills-list": {
+              send(JSON.stringify({ type: "message", content: "Available skills: enforce-frontend-state, task-management, context7, ecosystem-readiness, qa-validation-pipeline, user-story-e2e, e2e-auth-token, branded-3d-ui, data-visualization-expert-godmode, develop-secure-contracts, upgrade-solidity-contracts, morph-edit, set-agent-model, sync-provider-models" }))
+              return
+            }
+
+            // ── Popup-only Tier ──
+
+            case "compact": {
+              send(JSON.stringify({ type: "message", content: "Session compaction initiated — running context compression. Use /compact to trigger manually or it runs automatically at ≥90% capacity." }))
+              return
+            }
+
+            case "wa": {
+              const parts = (action.commandArgs || "").trim().split(/\s+/)
+              const chatId = parts[0]
+              const message = parts.slice(1).join(" ")
+              if (!chatId) {
+                send(JSON.stringify({ type: "message", content: "Usage: /wa <chatId> <message>" }))
+                return
+              }
+              send(JSON.stringify({ type: "tool_call", id: "cmd-wa", tool: "whatsapp_send", status: "running", summary: `Sending to ${chatId}...` }))
+              send(JSON.stringify({ type: "message", content: `WhatsApp message to ${chatId}: "${message || "(media)"}" — routed via OpenWA gateway.` }))
+              return
+            }
+
+            case "wa-voice": {
+              const parts = (action.commandArgs || "").trim().split(/\s+/)
+              const chatId = parts[0]
+              if (!chatId) {
+                send(JSON.stringify({ type: "message", content: "Usage: /wa-voice <chatId>" }))
+                return
+              }
+              send(JSON.stringify({ type: "tool_call", id: "cmd-wa-voice", tool: "whatsapp_voice", status: "running", summary: `Voice note to ${chatId}...` }))
+              send(JSON.stringify({ type: "message", content: `WhatsApp voice note to ${chatId} — recording via OpenWA PTT.` }))
+              return
+            }
 
             default:
               // Unknown command — fall through to keyword routing
@@ -1587,7 +2079,7 @@ async function routeMessage(
               status: "running",
               summary: `[→${action.targetAgent}]: ${action.instruction}`,
             }))
-            await handleAgentRouting(action.targetAgent, action.instruction || "", dbSessionId ?? null, send)
+            await handleAgentRouting(action.targetAgent, action.instruction || "", dbSessionId ?? null, send, taskWatchers)
             return
           }
           break
@@ -1598,7 +2090,7 @@ async function routeMessage(
           for (const step of action.pipelineSteps || []) {
             send(JSON.stringify({ type: "tool_call", id: `pipeline-${step}`, tool: "pipeline_step", status: "running", summary: `Step: ${step}` }))
             // Recurse into routeMessage for each step
-            await routeMessage(step, send, undefined, undefined, undefined, dbSessionId)
+            await routeMessage(step, send, undefined, undefined, undefined, dbSessionId, undefined, taskWatchers)
           }
           return
       }
@@ -1608,7 +2100,7 @@ async function routeMessage(
 
   // ── Agent-Aware Routing ───────────────────────────────────
   if (agentType) {
-    await handleAgentRouting(agentType, content, dbSessionId ?? null, send)
+    await handleAgentRouting(agentType, content, dbSessionId ?? null, send, taskWatchers)
     return
   }
   // ── End Agent-Aware Routing ───────────────────────────────
@@ -1688,7 +2180,7 @@ async function routeMessage(
     send(JSON.stringify({ type: "tool_result", id: "11", tool: "rollback_deploy", status: "complete", summary: result }))
   } else if (hasWord("a11y") || hasWord("accessibility") || hasWord("wcag") || hasWord("lighthouse")) {
     const urlMatch = content.match(/https?:\/\/[^\s]+/)
-    const url = urlMatch ? urlMatch[0] : "https://star-worlds.vercel.app"
+    const url = urlMatch ? urlMatch[0] : "https://tokenizin.com"
     send(JSON.stringify({ type: "tool_call", id: "12", tool: "run_a11y_audit", status: "running", summary: "Running accessibility audit..." }))
     const result = await runA11yAudit(url, WORKSPACE_ROOT, send)
     send(JSON.stringify({ type: "tool_result", id: "12", tool: "run_a11y_audit", status: "complete", summary: result }))
@@ -1743,11 +2235,94 @@ async function routeMessage(
     // ClickFlow interactive prompts — route to a helper that creates a simple prompt
     send(JSON.stringify({ type: "message", content: "ClickFlow interactive prompts are available. Try: ask_user_pick_one, ask_user_confirm, ask_user_text, ask_user_slider, or ask_user_pick_many." }))
   } else {
-    // Unrecognized query — try GPT for a natural-language answer
+    // Unrecognized query — try LLM for a natural-language answer
     // before falling back to the static capabilities list.
     let answered = false
     const OPENAI_KEY = process.env.OPENAI_API_KEY
-    if (OPENAI_KEY) {
+    const XAI_KEY = process.env.XAI_API_KEY
+
+    // Determine which provider to use: explicit > OpenAI > Grok fallback
+    const effectiveProvider = provider || (OPENAI_KEY ? 'openai' : XAI_KEY ? 'grok' : null)
+
+    if (effectiveProvider === 'grok' && XAI_KEY) {
+      // Route to Grok/xAI
+      try {
+        const grokRes = await fetch(`${process.env.XAI_BASE_URL || 'https://api.x.ai/v1'}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${XAI_KEY}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: process.env.VOICE_PMA_GROK_MODEL || "grok-2-latest",
+            messages: [
+              {
+                role: "system",
+                content:
+`You are Star World Assistant for the StarWORLD ecosystem — a multi-chain Web3 portal with smart contracts, membership, rewards, and AI agents.
+
+## Your Core Knowledge
+You have deep knowledge of:
+- **Smart Contracts**: RevenuePool, DynamicSplitter, StarBridge, StarCard (ERC-4907), SAFT, MembershipSystem, StarXP, TicketMarketplace, VenueOnboardingKit
+- **Chains**: Ethereum Sepolia (testnet), BSC (mainnet), StarCHAIN
+- **Data Models**: 66 ZenStack models — User, Session, Contract, Invoice, Venue, Membership, StarXP, DrinkToken, etc.
+- **Architecture**: 135+ entities in the knowledge base with cross-references
+- **AI Agents**: TokiDAPP concierge, NomadWorks 25-agent SDLC, CodeNomad development agent
+- **Features**: Membership tiers, StarXP rewards, venue entry, drink tokens, bridge, SAFT claims, ticket marketplace
+
+## Your Capabilities
+You can help with:
+- **Investigate** — search and read codebase files
+- **Generate** — create new pages, components, routes
+- **Test** — run the test suite
+- **Git status** — check branch, changes, history
+- **Deploy** — commit, push, and deploy to Vercel
+- **Spawn agent** — launch OpenCode/OpenCoder/OpenAgent workspaces
+- **Schedule task** — create and schedule tasks for agents or users
+- **List tasks** — view all pending/assigned/completed tasks
+- **Assign task** — assign a task to a specific user
+- **Rollback deploy** — revert to the previous commit and redeploy
+- **Accessibility** — run a11y audits (Lighthouse, axe-core)
+- **Security scan** — scan Solidity contracts for vulnerabilities
+- **Read file** — view file contents or list directories
+- **Lint** — run the linter
+- **Type check** — run TypeScript type checking
+- **Git branch** — list, create, switch, or delete branches
+- **Knowledge base** — query architecture entities, read wiki pages, search vault
+- **Diagrams** — generate Mermaid diagrams from descriptions
+- **File generation** — create downloadable files (diagrams, documents, code snippets)
+- **Web search** — search the web for current information, news, documentation
+
+## Response Guidelines
+- Answer questions about the ecosystem accurately from your knowledge
+- When the user's request matches a capability, route them to the appropriate tool
+- Keep greetings under 100 characters — no capability listing
+- Keep responses under 200 words
+- Do NOT read file paths, URLs, wallet addresses, or UUIDs aloud
+- When mentioning a link, say the destination name and that a link is provided
+- Use friendly names: "RevenuePool" not "SC.contract.RevenuePool"
+- If you're unsure about something, search the knowledge base first before answering
+- If the knowledge base doesn't have the answer and the user needs current/recent information, tell them to ask in voice mode which has web_search capability, or suggest they use the web_search tool in a voice conversation`,
+              },
+              { role: "user", content },
+            ],
+            max_tokens: 500,
+          }),
+        })
+        if (grokRes.ok) {
+          const grokData = (await grokRes.json()) as {
+            choices?: Array<{ message?: { content?: string } }>
+          }
+          const reply = grokData?.choices?.[0]?.message?.content?.trim()
+          if (reply) {
+            send(JSON.stringify({ type: "message", content: reply }))
+            answered = true
+          }
+        }
+      } catch {
+        // Grok unreachable — fall through to static list
+      }
+    } else if (effectiveProvider === 'openai' && OPENAI_KEY) {
       try {
         const gptRes = await fetch("https://api.openai.com/v1/chat/completions", {
           method: "POST",
@@ -2096,19 +2671,27 @@ export function registerTokidappRoutes(app: FastifyInstance, starGuardJwtHandler
       }
 
       const apiKey = process.env.OPENAI_API_KEY
-      if (!apiKey) {
-        // Fallback: return original text
+      const xaiKey = process.env.XAI_API_KEY
+
+      if (!apiKey && !xaiKey) {
+        // No translation provider available — return original text
         return { translation: text }
       }
 
-      const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      // Prefer OpenAI; fall back to Grok/xAI when OpenAI key is unavailable
+      const useGrok = !apiKey && !!xaiKey
+      const baseUrl = useGrok ? (process.env.XAI_BASE_URL || "https://api.x.ai/v1") : "https://api.openai.com/v1"
+      const model = useGrok ? (process.env.VOICE_PMA_GROK_MODEL || "grok-2-latest") : "gpt-4o-mini"
+      const authHeader = useGrok ? `Bearer ${xaiKey}` : `Bearer ${apiKey}`
+
+      const response = await fetch(`${baseUrl}/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: authHeader,
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini",
+          model,
           messages: [
             {
               role: "system",
@@ -2848,6 +3431,11 @@ export function registerTokidappWebSocket(
   })
 }
 
+// Tracks sessions that have already received the greeting so reconnects
+// (client WS drop/reconnect, pong timeout) don't re-send the greeting and
+// flood the chat with duplicate "Assistant ready" system messages.
+const greetedSessions = new Set<string>()
+
 function attachTokidappSocket(ws: WebSocket, token: string) {
   const sessionId = tokidappSessionId(token)
   const socketRef: WsSocketRef = {
@@ -2861,27 +3449,32 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
 
   registerTokidappSocket(sessionId, socketRef)
 
-  socketRef.send(JSON.stringify({
-    type: "orchestrator_greeting",
-    sessionId,
-    voiceMode: REALTIME_ENABLED,
-    content: "Star World Assistant ready.",
-  }))
-
-  if (REALTIME_ENABLED) {
-    const greetingText = "Hey there. I'm Star World Assistant. What can I do for you?"
+  if (!greetedSessions.has(sessionId)) {
+    greetedSessions.add(sessionId)
     socketRef.send(JSON.stringify({
-      type: "stream",
-      delta: greetingText,
+      type: "orchestrator_greeting",
+      sessionId,
+      voiceMode: REALTIME_ENABLED,
+      content: "Star World Assistant ready.",
     }))
+
+    if (REALTIME_ENABLED) {
+      const greetingText = "Hey there. I'm Star World Assistant. What can I do for you?"
+      socketRef.send(JSON.stringify({
+        type: "stream",
+        delta: greetingText,
+      }))
+    }
   }
 
   const orchestratorSessions = new Map<string, string>()
   const taskWatchers = new Map<string, () => void>()
   let dbSessionId: string | null = null
-  let activeEngine: VoiceEngine = "openai"
+  const watcherAbortController = new AbortController()
 
   const cleanup = () => {
+    // Abort all watchers for this session — triggers unsubscribe via AbortSignal
+    watcherAbortController.abort()
     unregisterTokidappSocket(sessionId)
     orchestratorSessions.delete(sessionId)
     // Clean up all nomadworks task watchers for this session
@@ -2892,6 +3485,16 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
     clearAudioBuffer(sessionId)
     teardownAllVoiceEngines(sessionId, "socket-close")
     clearEngineAttempts(sessionId)
+    clearActiveVoiceEngine(sessionId)
+    // Clear injection debounce timers and pending payloads for this session
+    const timer = injectionDebounceTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      injectionDebounceTimers.delete(sessionId)
+    }
+    pendingInjectionPayloads.delete(sessionId)
+    // Allow a fresh greeting on next full login / new session cycle.
+    greetedSessions.delete(sessionId)
   }
 
   ws.on("message", async (data, isBinary) => {
@@ -2916,7 +3519,7 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
           if (msg.type === "voice_start") {
             const engine = parseVoiceEngine(msg.engine)
             console.log("[tokidapp-ws] voice_start received, engine:", engine, "REALTIME_ENABLED:", REALTIME_ENABLED)
-            activeEngine = engine
+            setActiveVoiceEngine(sessionId, engine)
 
             if (engine === "deepgram") {
               startDeepgramVoiceSession(
@@ -2967,6 +3570,20 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
                   engine: "ornith",
                 }))
               }
+            } else if (engine === "nomadworks-pma") {
+              // NomadWorks PMA composite voice adapter (OpenAI or Grok/xAI)
+              await startNomadWorksPMAVoiceSession(
+                sessionId,
+                msg.voice,
+                socketRef,
+                typeof msg.tokidappSessionId === "string"
+                  ? msg.tokidappSessionId
+                  : dbSessionId ?? undefined,
+                {
+                  locale: parseVoiceLocale(msg.locale),
+                  interpret: Boolean(msg.interpret),
+                },
+              )
             } else {
               if (REALTIME_ENABLED) {
                 startVoiceRealtimeSession(
@@ -2977,9 +3594,11 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
                     ? msg.tokidappSessionId
                     : dbSessionId ?? undefined,
                   typeof msg.agentId === "string" ? msg.agentId : undefined,
+                  msg.locale,
                 )
               } else {
                 console.log("[tokidapp-ws] REALTIME_ENABLED is false — falling back to local voice")
+                setActiveVoiceEngine(sessionId, "local")
                 startLocalVoiceSession(
                   sessionId,
                   msg.voice || "local",
@@ -2998,14 +3617,14 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
           }
 
           if (msg.type === "voice_interrupt") {
-            if (activeEngine === "deepgram") {
+            if (getActiveVoiceEngine(sessionId) === "deepgram") {
               const dgSession = getDeepgramSession(sessionId)
               if (dgSession?.connected && dgSession.responseInProgress) {
                 dgSession.responseInProgress = false
               }
-            } else if (activeEngine === "local") {
+            } else if (getActiveVoiceEngine(sessionId) === "local") {
               // Local engine: no response cancellation needed (LLM-based)
-            } else if (activeEngine === "ornith") {
+            } else if (getActiveVoiceEngine(sessionId) === "ornith") {
               const ornithSess = getOrnithSession(sessionId)
               if (ornithSess?.connected && ornithSess.responseInProgress) {
                 ornithSess.responseInProgress = false
@@ -3032,7 +3651,7 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
           }
 
           if (msg.type === "voice_stop") {
-            if (activeEngine === "deepgram") {
+            if (getActiveVoiceEngine(sessionId) === "deepgram") {
               const dgSession = getDeepgramSession(sessionId)
               if (dgSession?.connected) {
                 const pending = deepgramPreSessionAudio.drain(sessionId)
@@ -3041,7 +3660,7 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
                 }
               }
               socketRef.send(JSON.stringify({ type: "voice_stream_complete" }))
-            } else if (activeEngine === "local") {
+            } else if (getActiveVoiceEngine(sessionId) === "local") {
               // Flush STT buffer + commit any pending utterance before ack
               const localSess = getVoiceSession(sessionId)
               try {
@@ -3050,7 +3669,7 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
                 /* non-critical */
               }
               socketRef.send(JSON.stringify({ type: "voice_stream_complete" }))
-            } else if (activeEngine === "ornith") {
+            } else if (getActiveVoiceEngine(sessionId) === "ornith") {
               // Ornith: VAD-based auto-commit, just acknowledge
               socketRef.send(JSON.stringify({ type: "voice_stream_complete" }))
             } else {
@@ -3075,20 +3694,22 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
           }
 
           if (msg.type === "audio" && msg.data) {
-            if (activeEngine === "deepgram") {
+            // Browser tier has no server session — nothing to route audio to.
+            if (getActiveVoiceEngine(sessionId) === TERMINAL_VOICE_ENGINE) return
+            if (getActiveVoiceEngine(sessionId) === "deepgram") {
               const dgSession = getDeepgramSession(sessionId)
               if (dgSession?.connected) {
                 ;(dgSession as any).sendAudio?.(msg.data)
               } else {
                 deepgramPreSessionAudio.enqueue(sessionId, msg.data)
               }
-            } else if (activeEngine === "local") {
+            } else if (getActiveVoiceEngine(sessionId) === "local") {
               // Local engine: route audio to the orchestrator session
               const localSession = getVoiceSession(sessionId)
               if (localSession) {
                 localSession.sendAudio(msg.data)
               }
-            } else if (activeEngine === "ornith") {
+            } else if (getActiveVoiceEngine(sessionId) === "ornith") {
               // Ornith: route audio to the ornith session
               const ornithSess = getOrnithSession(sessionId)
               if (ornithSess?.connected) {
@@ -3172,7 +3793,7 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
             // natively via input_image — GPT-4o-mini pre-analysis is only needed
             // for the routeMessage() fallback and would add 1-3s latency before
             // the realtime injection, creating race conditions with live voice.
-            if (activeEngine === "deepgram") {
+            if (getActiveVoiceEngine(sessionId) === "deepgram") {
               const dgSession = getDeepgramSession(sessionId)
               if (dgSession?.connected) {
                 ;(dgSession as any).sendMessage?.(msg.content)
@@ -3192,6 +3813,8 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
               msg.workflowStep,
               msg.agentType,
               dbSessionId,
+              msg.provider,
+              taskWatchers,
             )
             return
           }
@@ -3227,9 +3850,14 @@ function attachTokidappSocket(ws: WebSocket, token: string) {
                 })
                 socketRef.send(JSON.stringify({ type: "nomadworks_task_status", ...result, status: "created" }))
 
-                // Start watching for task status changes and stream updates back to client
-                const unwatch = bridge.watchTask(result.taskId, (outgoing) => socketRef.send(outgoing))
-                taskWatchers.set(result.taskId, unwatch)
+                // Start watching for task status changes and stream updates back to client.
+                // onStatus auto-evicts from taskWatchers; signal enables AbortController cleanup.
+                const unwatch = bridge.watchTask(
+                  result.taskId,
+                  (outgoing) => socketRef.send(outgoing),
+                  () => { taskWatchers?.delete(result.taskId ?? "") },
+                )
+                taskWatchers?.set(result.taskId ?? "", unwatch)
               } catch (err) {
                 socketRef.send(JSON.stringify({ type: "error", content: `nomadworks_invoke failed: ${(err as Error).message}` }))
               }

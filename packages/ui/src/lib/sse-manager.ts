@@ -28,8 +28,10 @@ import type {
   BackgroundProcess,
   InstanceStreamEvent,
   InstanceStreamStatus,
+  ServerMeta,
+  WorktreeGitStatusEntry,
   WorkspaceEventPayload,
-} from "../../../server/src/api-types"
+} from '@codenomad/api-types'
 import { getLogger } from "./logger"
 
 const log = getLogger("sse")

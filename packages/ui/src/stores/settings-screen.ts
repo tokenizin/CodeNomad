@@ -6,8 +6,10 @@ export type SettingsSectionId =
   | "remote"
   | "speech"
   | "opencode"
+  | "playground-rust"
   | "config-files"
   | "sidecars"
+  | "model-sync"
   | "info"
 
 const [settingsOpen, setSettingsOpen] = createSignal(false)

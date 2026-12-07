@@ -43,10 +43,17 @@ import { registerAuthRoutes } from "./routes/auth.js"
 import { registerNotificationRoutes } from "./routes/notifications.js"
 import { registerChoiceRoutes } from "./routes/choices.js"
 import { registerWikiLintRoutes } from "./routes/wiki-lint.js"
+import { registerRefreshModelsRoutes } from "./routes/refresh-models.js"
+import { registerUnderstandAnythingRoutes } from "./routes/understand-anything.js"
+import { isUnderstandDashboardPath, registerUnderstandDashboardRoutes } from "./routes/understand-dashboard.js"
+import { isGitGraphPath, registerGitGraphRoutes } from "./routes/git-graph.js"
+import { registerModelSyncRoutes } from "./routes/model-sync.js"
 import { NotifyRegistry } from "../notify/registry.js"
 import { getAllTokidappSockets } from "./ws-socket-registry.js"  
 import { sendUnauthorized, wantsHtml } from "../auth/http-auth.js"
 import { resolveAuthProvider, resolveStarGuardPublicUrl, tryBootstrapCloudflareAccessSession } from "../auth/auth-provider.js"
+import { resolveUiSkin, uiSkinScript } from "./ui-skin.js"
+import { isMultiUserChatPath, isOwnerIdentity } from "../auth/owner-allowlist.js"
 import type { SpeechService } from "../speech/service.js"
 import { getTokidappDb } from "../lib/db.js"
 import { ClientConnectionManager } from "../clients/connection-manager.js"
@@ -62,8 +69,10 @@ import {
 } from "./instance-proxy-body.js"
 import { isModelRequest, proxyModelRequest } from "./model-throttle-proxy.js"
 import { ModelThrottle } from "../model-throttle.js"
+import { validateNomadWorksPMAConfig } from "../plugins/tokidapp/concierge/nomadworks-pma-realtime.js"
 import { AgentSessionDispatcher, OpenCodeAgentAdapter } from "../lib/agent-session-dispatch.js"
 import { registerAgentSessionRoutes } from "./routes/agent-sessions.js"
+import { registerLocalEngineRoutes } from "./routes/local-engine.js"
 
 // reply-from treats timeout 0 as unset and defaults to 10s — too short for LLM routes (summarize, command).
 const INSTANCE_PROXY_HTTP_TIMEOUT_MS = 600_000
@@ -121,7 +130,7 @@ export function createHttpServer(deps: HttpServerDeps) {
     deps.logger.child({ component: "agent-sessions" }),
   )
 
-  async function checkStarGuardJwt(request: FastifyRequest): Promise<boolean> {
+  async function checkStarGuardJwt(request: FastifyRequest, pathname: string): Promise<boolean> {
     const handler = deps.starGuardJwtHandler
     if (!handler?.isEnabled()) return false
 
@@ -140,7 +149,9 @@ export function createHttpServer(deps: HttpServerDeps) {
 
     if (!token) return false
     const payload = await handler.verify(token)
-    return payload !== null
+    if (!payload) return false
+    // StarWorld chat is multi-user; everything else is the instance owner's CodeNomad.
+    return isMultiUserChatPath(pathname) || isOwnerIdentity(payload)
   }
 
   const sseClients = new Set<() => void>()
@@ -192,7 +203,8 @@ export function createHttpServer(deps: HttpServerDeps) {
       process.env.STARGUARD_PUBLIC_URL,
       process.env.STARGUARD_BASE_URL,
       process.env.NEXT_PUBLIC_APP_URL,
-      "https://star-worlds.vercel.app",
+      "https://tokenizin.com",
+      "https://chat.tokenizin.com",
     ]
     for (const candidate of candidates) {
       if (!candidate?.trim()) continue
@@ -303,7 +315,7 @@ export function createHttpServer(deps: HttpServerDeps) {
     const rawUrl = request.raw.url ?? request.url
     const pathname = (rawUrl.split("?")[0] ?? "").trim()
 
-    const publicApiPaths = new Set(["/api/auth/login", "/api/auth/quick-login", "/api/auth/token", "/api/auth/status", "/api/auth/logout", "/api/tokidapp/status", "/api/tokidapp/files/proxy", "/api/client-connections/pong"])
+    const publicApiPaths = new Set(["/api/auth/login", "/api/auth/quick-login", "/api/auth/token", "/api/auth/status", "/api/auth/logout", "/api/build-stamp", "/api/tokidapp/status", "/api/tokidapp/files/proxy", "/api/client-connections/pong"])
     const publicApiPrefixes = ["/api/tokidapp/files/local/", "/api/tokidapp/files/generated/"]
     const publicPagePaths = new Set(["/login", "/auth/starguard", "/constellation"])
     if (deps.authManager.isTokenBootstrapEnabled()) {
@@ -339,10 +351,14 @@ export function createHttpServer(deps: HttpServerDeps) {
       session = deps.authManager.getSessionFromRequest(request)
     }
 
-    const requiresAuthForApi = pathname.startsWith("/api/") || pathname.startsWith("/workspaces/") || pathname.startsWith("/sidecars/") || pathname.startsWith("/previews/")
+    // The Understand-Anything dashboard page and the data files it fetches from the site root live
+    // outside /api/ but expose project data, so they need a session like API routes do.
+    const isUnderstandAnythingPath = isUnderstandDashboardPath(pathname)
+    // The Git Graph drawer pages/assets live outside /api/ but read repo data — same gate.
+    const requiresAuthForApi = pathname.startsWith("/api/") || pathname.startsWith("/workspaces/") || pathname.startsWith("/sidecars/") || pathname.startsWith("/previews/") || isUnderstandAnythingPath || isGitGraphPath(pathname)
     if (requiresAuthForApi && !session) {
       // Allow StarGuard JWT (Authorization: Bearer <token>).
-      if (await checkStarGuardJwt(request)) {
+      if (await checkStarGuardJwt(request, pathname)) {
         return
       }
 
@@ -465,7 +481,13 @@ export function createHttpServer(deps: HttpServerDeps) {
   registerNotificationRoutes(app, { notifyRegistry })
   registerChoiceRoutes(app, { eventBus: deps.eventBus })
   registerWikiLintRoutes(app)
+  registerRefreshModelsRoutes(app)
+  registerUnderstandAnythingRoutes(app)
+  registerUnderstandDashboardRoutes(app)
+  registerGitGraphRoutes(app, { workspaceManager: deps.workspaceManager, logger: deps.logger.child({ component: "gitgraph" }) })
+  registerModelSyncRoutes(app)
   registerAgentSessionRoutes(app, { dispatcher: agentSessionDispatcher, logger: deps.logger.child({ component: "agent-sessions" }) })
+  registerLocalEngineRoutes(app, { settings: deps.settings, workspaceManager: deps.workspaceManager, starGuardJwtHandler: deps.starGuardJwtHandler })
   registerInstanceProxyRoutes(app, { workspaceManager: deps.workspaceManager, logger: proxyLogger, modelThrottle })
   app.get("/api/model-throttle/metrics", async (_request, reply) => {
     reply.send({ config: modelThrottle.getConfig(), metrics: modelThrottle.getMetrics() })
@@ -499,6 +521,12 @@ export function createHttpServer(deps: HttpServerDeps) {
   return {
     instance: app,
     start: async (): Promise<HttpServerStartResult> => {
+      const pmaValidation = validateNomadWorksPMAConfig()
+      if (!pmaValidation.ok) {
+        const logger = deps.logger.child({ component: "nomadworks-pma" })
+        pmaValidation.errors.forEach((err) => logger.warn(err))
+      }
+
       const attemptListen = async (requestedPort: number) => {
         const addressInfo = await app.listen({ port: requestedPort, host: deps.bindHost })
         return { addressInfo, requestedPort }
@@ -605,7 +633,7 @@ function registerSideCarProxyRoutes(app: FastifyInstance, deps: SideCarProxyDeps
       }
       if (token) {
         const payload = await handler.verify(token)
-        if (payload && (payload.role === "ADMIN" || payload.role === "SUPER_ADMIN")) {
+        if (payload && (payload.role === "ADMIN" || payload.role === "SUPER_ADMIN") && isOwnerIdentity(payload)) {
           return true
         }
       }
@@ -1130,6 +1158,25 @@ async function proxyToDevServer(request: FastifyRequest, reply: FastifyReply, up
     }
 
     const buffer = Buffer.from(await response.arrayBuffer())
+    const contentType = response.headers.get("content-type") ?? ""
+    // fetch() transparently decompresses the body; forwarding the upstream content-encoding would
+    // make the browser decode the decoded bytes a second time. Recompute length against what we send.
+    if (response.headers.has("content-encoding")) {
+      reply.removeHeader("content-encoding")
+      reply.header("content-length", buffer.byteLength.toString())
+    }
+    // The dev-proxy branch of `/` and the SPA fallback return before the static paths call
+    // injectUiRuntimeConfig(), so inject here — the single choke point for every proxied UI HTML.
+    if (response.status >= 200 && response.status < 300 && contentType.includes("text/html")) {
+      const html = buffer.toString("utf-8")
+      // Guard against double injection (e.g. a dev server that already serves the config script).
+      if (!html.includes("__CODENOMAD_AUTH_PROVIDER__")) {
+        const injected = injectUiRuntimeConfig(html)
+        reply.header("content-length", Buffer.byteLength(injected).toString())
+        reply.send(injected)
+        return
+      }
+    }
     reply.send(buffer)
   } catch (error) {
     request.log.error({ err: error }, "Failed to proxy UI request to dev server")
@@ -1491,7 +1538,7 @@ async function proxySideCarWebSocketUpgrade(args: {
       const token = authHeader?.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : null
       if (token) {
         const payload = await starGuardJwtHandler.verify(token)
-        if (payload && (payload.role === "ADMIN" || payload.role === "SUPER_ADMIN")) {
+        if (payload && (payload.role === "ADMIN" || payload.role === "SUPER_ADMIN") && isOwnerIdentity(payload)) {
           adminGranted = true
         }
       }
@@ -1802,7 +1849,7 @@ function getBlockedSideCarRequestHeaders(): Set<string> {
 }
 
 function injectUiRuntimeConfig(html: string): string {
-  const script = `<script>window.__CODENOMAD_AUTH_PROVIDER__=${JSON.stringify(resolveAuthProvider())};window.__STARGUARD_PUBLIC_URL__=${JSON.stringify(resolveStarGuardPublicUrl())};(function(){var p=window.__CODENOMAD_AUTH_PROVIDER__;var h=(location.hostname||"").toLowerCase();var prestix=p==="cloudflare-access"||h==="prestix.vip"||h.endsWith(".prestix.vip");document.documentElement.dataset.silo=prestix?"prestix":"tokenizin";})();</script>`
+  const script = `<script>${uiSkinScript(resolveUiSkin())}window.__CODENOMAD_AUTH_PROVIDER__=${JSON.stringify(resolveAuthProvider())};window.__STARGUARD_PUBLIC_URL__=${JSON.stringify(resolveStarGuardPublicUrl())};(function(){var p=window.__CODENOMAD_AUTH_PROVIDER__;var h=(location.hostname||"").toLowerCase();var prestix=p==="cloudflare-access"||h==="prestix.vip"||h.endsWith(".prestix.vip");document.documentElement.dataset.silo=prestix?"prestix":"tokenizin";})();</script>`
   if (html.includes("</head>")) {
     return html.replace("</head>", `${script}</head>`)
   }

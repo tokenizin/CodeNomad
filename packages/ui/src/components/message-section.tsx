@@ -1,7 +1,9 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, on, untrack } from "solid-js"
 import { ArrowUpDown, ChevronDown, ChevronUp, MoreHorizontal, Pause, Search, Trash, X } from "lucide-solid"
 import Kbd from "./kbd"
-import BrandedEmptyState from "./branded-empty-state"
+import BrandedEmptyState, { BrandedFullWidthEmptyState } from "./branded-empty-state"
+import QuickActions from "./quick-actions"
+import SuggestionBar from "./suggestion-bar"
 import MessageBlock from "./message-block"
 import { getMessageAnchorId } from "./message-anchors"
 import MessageTimeline, { buildTimelineSegments, type TimelineSegment } from "./message-timeline"
@@ -1295,7 +1297,7 @@ export default function MessageSection(props: MessageSectionProps) {
   createEffect(() => {
     if (typeof document === "undefined") return
     const handleKeyDown = (event: KeyboardEvent) => {
-      const key = event.key.toLowerCase()
+      const key = (event.key ?? "").toLowerCase()
       const isModSearch = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && key === "f"
       if (isModSearch && isActive()) {
         const modalOpen = Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'))
@@ -1489,38 +1491,22 @@ export default function MessageSection(props: MessageSectionProps) {
                 <Show
                   when={emptyStateVariant() === "no-session"}
                   fallback={
-                    <BrandedEmptyState
+                    <BrandedFullWidthEmptyState
                       title={t("messageSection.empty.title")}
                       description={t("messageSection.empty.description")}
                     >
-                      <ul>
-                        <li>
-                          <span>{t("messageSection.empty.tips.commandPalette")}</span>
-                          <Kbd shortcut="cmd+shift+p" class="ml-2 kbd-hint" />
-                        </li>
-                        <li>{t("messageSection.empty.tips.askAboutCodebase")}</li>
-                        <li>
-                          {t("messageSection.empty.tips.attachFilesPrefix")} <code>@</code>
-                        </li>
-                      </ul>
-                    </BrandedEmptyState>
+                      <SuggestionBar />
+                      <QuickActions />
+                    </BrandedFullWidthEmptyState>
                   }
                 >
-                  <BrandedEmptyState
+                  <BrandedFullWidthEmptyState
                     title={t("messageSection.empty.title")}
                     description={t("instanceShell.empty.description")}
+                    variant="full-bleed"
                   >
-                    <ul>
-                      <li>
-                        <span>{t("messageSection.empty.tips.commandPalette")}</span>
-                        <Kbd shortcut="cmd+shift+p" class="ml-2 kbd-hint" />
-                      </li>
-                      <li>{t("messageSection.empty.tips.askAboutCodebase")}</li>
-                      <li>
-                        {t("messageSection.empty.tips.attachFilesPrefix")} <code>@</code>
-                      </li>
-                    </ul>
-                  </BrandedEmptyState>
+                    <SuggestionBar />
+                  </BrandedFullWidthEmptyState>
                 </Show>
               </Show>
 
