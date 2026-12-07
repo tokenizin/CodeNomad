@@ -25,7 +25,7 @@ const SideCarUpdateSchema = SideCarCreateSchema.omit({ kind: true }).partial().r
 })
 
 const SideCarActionSchema = z.object({
-  action: z.enum(["stop", "restart"]),
+  action: z.enum(["start", "stop", "restart"]),
   ids: z.array(z.string().trim().min(1)).min(1).max(100),
 })
 
@@ -80,7 +80,7 @@ export function registerSideCarRoutes(app: FastifyInstance, deps: RouteDeps) {
     const parsed = SideCarActionSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
       reply.code(400)
-      return { error: "Expected { action: 'stop' | 'restart', ids: string[] }" }
+      return { error: "Expected { action: 'start' | 'stop' | 'restart', ids: string[] }" }
     }
     return { results: await deps.sidecarManager.control(parsed.data.action, parsed.data.ids) }
   })

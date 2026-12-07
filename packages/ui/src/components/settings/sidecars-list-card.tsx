@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Show, type Component } from "solid-js"
-import { Loader2, Pencil, Power, RotateCw, Trash2 } from "lucide-solid"
+import { Loader2, Pencil, Play, Power, RotateCw, Trash2 } from "lucide-solid"
 import type { SideCar, SideCarAction, SideCarActionResult } from "@codenomad/api-types"
 import { useI18n } from "../../lib/i18n"
 import { serverApi } from "../../lib/api-client"
@@ -61,16 +61,19 @@ export const SideCarsListCard: Component = () => {
   }
 
   async function runAction(action: SideCarAction) {
-    const targets = action === "stop" ? breakdown().stoppable : breakdown().restartable
+    const targets = { start: breakdown().startable, stop: breakdown().stoppable, restart: breakdown().restartable }[action]
     if (targets.length === 0 || busy()) return
 
-    const confirmKey = `sidecars.actions.${action}.confirm.${targets.length === 1 ? "one" : "other"}` as const
-    const confirmed = await showConfirmDialog(t(confirmKey, { name: targets[0]!.name, count: targets.length }), {
-      title: t(`sidecars.actions.${action}`),
-      variant: "warning",
-      confirmLabel: t(`sidecars.actions.${action}`),
-    })
-    if (!confirmed) return
+    // Start is not destructive, so it runs without asking; stop and restart kill processes.
+    if (action !== "start") {
+      const confirmKey = `sidecars.actions.${action}.confirm.${targets.length === 1 ? "one" : "other"}` as const
+      const confirmed = await showConfirmDialog(t(confirmKey, { name: targets[0]!.name, count: targets.length }), {
+        title: t(`sidecars.actions.${action}`),
+        variant: "warning",
+        confirmLabel: t(`sidecars.actions.${action}`),
+      })
+      if (!confirmed) return
+    }
 
     const attemptedIds = targets.map((sidecar) => sidecar.id)
     const namesById = new Map(targets.map((sidecar) => [sidecar.id, sidecar.name]))
@@ -85,7 +88,8 @@ export const SideCarsListCard: Component = () => {
 
       const lines: ActionReportLine[] = []
       if (outcome.succeeded.length > 0) {
-        const key = action === "stop" ? "sidecars.actions.result.stopped" : "sidecars.actions.result.restarted"
+        const resultKey = { start: "started", stop: "stopped", restart: "restarted" }[action]
+        const key = `sidecars.actions.result.${resultKey}`
         lines.push({ tone: "success", text: t(key, { count: outcome.succeeded.length }) })
       }
       for (const result of outcome.failed) {
@@ -151,6 +155,19 @@ export const SideCarsListCard: Component = () => {
             </label>
 
             <div class="flex items-center gap-2 flex-shrink-0">
+              <button
+                type="button"
+                class="selector-button selector-button-secondary whitespace-nowrap"
+                disabled={busy() || breakdown().startable.length === 0}
+                onClick={() => void runAction("start")}
+              >
+                <Show when={pendingAction() === "start"} fallback={<Play class="w-4 h-4" />}>
+                  <Loader2 class="w-4 h-4 animate-spin" />
+                </Show>
+                <span>
+                  {t("sidecars.actions.start")} ({breakdown().startable.length})
+                </span>
+              </button>
               <button
                 type="button"
                 class="selector-button selector-button-secondary whitespace-nowrap"

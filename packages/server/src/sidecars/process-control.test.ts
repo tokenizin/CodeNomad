@@ -15,6 +15,7 @@ import {
   resolveStartCwd,
   restartListener,
   SideCarControlError,
+  startListener as startSideCar,
   stopListener,
 } from "./process-control"
 
@@ -242,6 +243,38 @@ describe("restartListener with a start command", () => {
   })
 })
 
+describe("startSideCar", () => {
+  it("runs the command for a stopped SideCar, without a supervisor grace period", async () => {
+    const port = await freePort()
+    startedPorts.add(port)
+    const started = Date.now()
+
+    await startSideCar(port, { command: listenCommand(port), logPath: path.join(tempDir(), "svc.log") }, 8000)
+
+    assert.equal(await isPortOpen(port), true)
+    assert.ok(Date.now() - started < 2500, "must not wait out a supervisor window")
+  })
+
+  it("is a successful no-op when already running, and does not run the command", async () => {
+    const port = await freePort()
+    await startListener(port)
+    const marker = path.join(tempDir(), "ran")
+
+    await startSideCar(port, { command: `touch ${marker}`, logPath: path.join(tempDir(), "svc.log") })
+
+    assert.equal(fs.existsSync(marker), false)
+    assert.equal(await isPortOpen(port), true, "the running process is left alone")
+  })
+
+  it("reports no_start_command when stopped and nothing is configured", async () => {
+    await assert.rejects(startSideCar(await freePort(), undefined), (error: unknown) => {
+      assert.ok(error instanceof SideCarControlError)
+      assert.equal(error.code, "no_start_command")
+      return true
+    })
+  })
+})
+
 describe("start command working directory", () => {
   it("runs the command in the configured directory", async () => {
     const port = await freePort()
@@ -379,6 +412,37 @@ describe("SideCarManager.control", () => {
 
       const cleared = await manager.update("svc", { startCommand: "" })
       assert.equal(cleared.startCommand, undefined, "empty string clears the command")
+    } finally {
+      process.chdir(cwd)
+    }
+  })
+
+  it("starts stopped SideCars in a batch, isolating the ones with no command", async () => {
+    const port = await freePort()
+    const idle = await freePort()
+    const running = await freePort()
+    startedPorts.add(port)
+    await startListener(running)
+    const cwd = process.cwd()
+    process.chdir(tempDir())
+    try {
+      const { manager } = createManager([
+        { id: "stopped-with-cmd", name: "A", port, startCommand: listenCommand(port) },
+        { id: "stopped-no-cmd", name: "B", port: idle },
+        { id: "already-running", name: "C", port: running },
+      ])
+      await manager.list()
+
+      const results = await manager.control("start", ["stopped-with-cmd", "stopped-no-cmd", "already-running"])
+
+      assert.deepEqual(
+        results.map((result) => [result.id, result.ok, result.status, result.code]),
+        [
+          ["stopped-with-cmd", true, "running", undefined],
+          ["stopped-no-cmd", false, "stopped", "no_start_command"],
+          ["already-running", true, "running", undefined],
+        ],
+      )
     } finally {
       process.chdir(cwd)
     }

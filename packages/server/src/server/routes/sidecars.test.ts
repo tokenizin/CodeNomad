@@ -40,7 +40,7 @@ describe("POST /api/sidecars/actions", () => {
       return []
     })
 
-    for (const payload of [{ action: "kill", ids: ["a"] }, { action: "stop", ids: [] }, { action: "stop" }, {}]) {
+    for (const payload of [{ action: "kill", ids: ["a"] }, { action: "START", ids: ["a"] }, { action: "stop", ids: [] }, { action: "stop" }, {}]) {
       const response = await app.inject({ method: "POST", url: "/api/sidecars/actions", payload })
       assert.equal(response.statusCode, 400, JSON.stringify(payload))
     }
@@ -87,6 +87,20 @@ describe("start command validation", () => {
 
     const cwdTooLong = await app.inject({ method: "PUT", url: "/api/sidecars/svc", payload: { startCwd: "x".repeat(1001) } })
     assert.equal(cwdTooLong.statusCode, 400)
+    await app.close()
+  })
+})
+
+describe("start action", () => {
+  it("is accepted by the actions endpoint", async () => {
+    const calls: string[] = []
+    const app = createApp(async (action, ids) => {
+      calls.push(action)
+      return ids.map((id) => ({ id, ok: true, status: "running" as const }))
+    })
+    const response = await app.inject({ method: "POST", url: "/api/sidecars/actions", payload: { action: "start", ids: ["a"] } })
+    assert.equal(response.statusCode, 200)
+    assert.deepEqual(calls, ["start"])
     await app.close()
   })
 })

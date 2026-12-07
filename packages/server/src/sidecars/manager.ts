@@ -10,7 +10,14 @@ import type {
   SideCarPrefixMode,
   SideCarStatus,
 } from "../api-types"
-import { restartListener, SideCarControlError, sidecarLogPath, stopListener } from "./process-control"
+import {
+  restartListener,
+  SideCarControlError,
+  sidecarLogPath,
+  startListener,
+  stopListener,
+  type StartCommandSpec,
+} from "./process-control"
 
 interface SideCarManagerOptions {
   settings: SettingsService
@@ -146,7 +153,7 @@ export class SideCarManager {
   }
 
   /**
-   * Stop or restart several SideCars at once. SideCars that share a port are
+   * Start, stop or restart several SideCars at once. SideCars that share a port are
    * the same process, so each port is acted on once and the outcome is shared.
    * One failure never aborts the rest of the batch.
    */
@@ -173,11 +180,14 @@ export class SideCarManager {
           } else {
             // Same port means same process, so any entry's command will do.
             const source = groupIds.map((id) => this.configs.get(id)!).find((record) => record.startCommand)
-            await restartListener(port, {
-              startCommand: source?.startCommand
-                ? { command: source.startCommand, logPath: sidecarLogPath(source.id), cwd: source.startCwd }
-                : undefined,
-            })
+            const startCommand: StartCommandSpec | undefined = source?.startCommand
+              ? { command: source.startCommand, logPath: sidecarLogPath(source.id), cwd: source.startCwd }
+              : undefined
+            if (action === "start") {
+              await startListener(port, startCommand)
+            } else {
+              await restartListener(port, { startCommand })
+            }
           }
         } catch (error) {
           failure =

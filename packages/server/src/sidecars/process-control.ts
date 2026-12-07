@@ -205,6 +205,20 @@ export async function startCommandListener(port: number, spec: StartCommandSpec,
   }
 }
 
+/**
+ * Start a SideCar that is not running, using its start command. Already running
+ * is a successful no-op (like stopping a stopped one), so a batch can include
+ * either state. Unlike restart there is no supervisor grace period: nothing was
+ * just killed, so a supervisor has nothing to relaunch.
+ */
+export async function startListener(port: number, spec: StartCommandSpec | undefined, timeoutMs = 20000): Promise<void> {
+  if (await isPortOpen(port)) return
+  if (!spec) {
+    throw new SideCarControlError("no_start_command", `Nothing is listening on port ${port} and no start command is set`)
+  }
+  await startCommandListener(port, spec, timeoutMs)
+}
+
 export interface RestartOptions extends StopOptions {
   /** How long to wait for a supervisor to bring the port back, or for the start command to open it. */
   respawnMs?: number

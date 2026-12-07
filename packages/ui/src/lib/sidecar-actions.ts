@@ -3,6 +3,8 @@ import type { SideCar, SideCarActionResult } from "@codenomad/api-types"
 export interface SelectionBreakdown {
   /** Selected SideCars that still exist, in list order. */
   selected: SideCar[]
+  /** Start acts on stopped SideCars that have a start command to run. */
+  startable: SideCar[]
   /** Stop acts on running SideCars only: a stopped one has no process to stop. */
   stoppable: SideCar[]
   /** Restart acts on running SideCars, and on stopped ones that have a start command to launch. */
@@ -21,6 +23,7 @@ export function partitionSelection(ordered: SideCar[], selectedIds: ReadonlySet<
   const restartable = selected.filter((sidecar) => running(sidecar) || Boolean(sidecar.startCommand))
   return {
     selected,
+    startable: selected.filter((sidecar) => !running(sidecar) && Boolean(sidecar.startCommand)),
     stoppable: selected.filter(running),
     restartable,
     skipped: selected.filter((sidecar) => !running(sidecar) && !sidecar.startCommand),

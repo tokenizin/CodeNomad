@@ -27,6 +27,11 @@ describe("partitionSelection", () => {
   ]
   const ids = (list: SideCar[]) => list.map((item) => item.id)
 
+  it("lets Start act only on stopped SideCars that have a start command", () => {
+    const result = partitionSelection(ordered, new Set(["a", "b", "c", "d"]))
+    assert.deepEqual(ids(result.startable), ["d"])
+  })
+
   it("lets Stop act only on running SideCars", () => {
     const result = partitionSelection(ordered, new Set(["a", "b", "d"]))
     assert.deepEqual(ids(result.stoppable), ["a"])

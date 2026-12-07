@@ -347,7 +347,7 @@ export interface SideCar {
   updatedAt: string
 }
 
-export type SideCarAction = "stop" | "restart"
+export type SideCarAction = "start" | "stop" | "restart"
 
 /** Machine-readable failure reasons so the UI can localize them. */
 export type SideCarActionFailureCode =
@@ -357,6 +357,7 @@ export type SideCarActionFailureCode =
   | "protected"
   | "not_respawned"
   | "start_failed"
+  | "no_start_command"
   | "unsupported"
   | "failed"
 
