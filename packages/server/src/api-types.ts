@@ -338,9 +338,45 @@ export interface SideCar {
   port: number
   insecure: boolean
   prefixMode: SideCarPrefixMode
+  /** Shell command Restart runs when no supervisor brings the SideCar back. */
+  startCommand?: string
+  /** Directory the start command runs in. Defaults to the server's working directory. */
+  startCwd?: string
   status: SideCarStatus
   createdAt: string
   updatedAt: string
+}
+
+export type SideCarAction = "start" | "stop" | "restart"
+
+/** Machine-readable failure reasons so the UI can localize them. */
+export type SideCarActionFailureCode =
+  | "not_found"
+  | "not_running"
+  | "no_process"
+  | "protected"
+  | "not_respawned"
+  | "start_failed"
+  | "no_start_command"
+  | "unsupported"
+  | "failed"
+
+export interface SideCarActionRequest {
+  action: SideCarAction
+  ids: string[]
+}
+
+export interface SideCarActionResult {
+  id: string
+  ok: boolean
+  /** Status observed after the action finished. */
+  status: SideCarStatus
+  code?: SideCarActionFailureCode
+  error?: string
+}
+
+export interface SideCarActionResponse {
+  results: SideCarActionResult[]
 }
 
 export interface PreviewSession {

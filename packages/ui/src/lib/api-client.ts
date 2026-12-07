@@ -21,6 +21,8 @@ import type {
   RemoteServerProbeResponse,
   ServerMeta,
   SideCar,
+  SideCarActionRequest,
+  SideCarActionResponse,
   SpeechCapabilitiesResponse,
   SpeechSynthesisResponse,
   SpeechTranscriptionResponse,
@@ -315,6 +317,8 @@ export const serverApi = {
     port: number
     insecure: boolean
     prefixMode: "strip" | "preserve"
+    startCommand?: string
+    startCwd?: string
   }): Promise<SideCar> {
     return request<SideCar>("/api/sidecars", {
       method: "POST",
@@ -323,7 +327,7 @@ export const serverApi = {
   },
   updateSidecar(
     id: string,
-    payload: Partial<{ name: string; port: number; insecure: boolean; prefixMode: "strip" | "preserve" }>,
+    payload: Partial<{ name: string; port: number; insecure: boolean; prefixMode: "strip" | "preserve"; startCommand: string; startCwd: string }>,
   ): Promise<SideCar> {
     return request<SideCar>(`/api/sidecars/${encodeURIComponent(id)}`, {
       method: "PUT",
@@ -332,6 +336,12 @@ export const serverApi = {
   },
   deleteSidecar(id: string): Promise<void> {
     return request(`/api/sidecars/${encodeURIComponent(id)}`, { method: "DELETE" })
+  },
+  controlSidecars(payload: SideCarActionRequest): Promise<SideCarActionResponse> {
+    return request<SideCarActionResponse>("/api/sidecars/actions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    })
   },
   createPreview(payload: { sessionId: string; url: string }): Promise<PreviewSession> {
     return request<PreviewSession>("/api/previews", {
