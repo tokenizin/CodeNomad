@@ -358,7 +358,6 @@ describe("acknowledgment of the test prompt", () => {
       status: "unknown",
       errorDetails: "Timeout: The operation was aborted.",
       testedAt: Date.now(),
-      latencyMs: 15_000,
     }])
     assert.equal(cached().status, "available")
     assert.equal(cached().verifiedAt, verifiedAt)
