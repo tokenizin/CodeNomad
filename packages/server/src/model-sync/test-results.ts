@@ -1,5 +1,6 @@
 import type { ModelAvailability, ModelStatus } from "../../../ui/src/types/session"
 import { availabilityFromLegacy } from "../../../ui/src/lib/model-sync/availability"
+import { isInconclusiveProbeFailure } from "../../../ui/src/lib/model-sync/inconclusive-probe"
 import { normalizeAvailability, type AvailabilityHeaders } from "./availability"
 import { persistRemovedModels, persistSyncCache, removedModels, syncCache } from "./sync-store"
 
@@ -119,10 +120,32 @@ export function applyModelTestResults(
     }
 
     const model = entry.data.models[index]
-    model.status = result.status
     model.lastTested = result.testedAt
+
+    // Inconclusive probes (timeout / rate limit / network / server) say nothing
+    // about the model. Never clear a prior acknowledgment or demote an available
+    // row: a cold-load warm-up or transient delay must not hide a working model.
+    const inconclusive =
+      result.status === "unknown" && isInconclusiveProbeFailure(result.errorDetails)
+    if (inconclusive && model.status === "available" && model.verifiedAt) {
+      model.errorDetails = undefined
+      model.availability = availabilityForResult(
+        { status: "available", testedAt: result.testedAt },
+        result.testedAt,
+      )
+      applied++
+      continue
+    }
+
+    model.status = result.status
     model.errorDetails = result.status === "available" ? undefined : result.errorDetails
-    model.verifiedAt = result.status === "available" && result.acknowledged ? result.testedAt : undefined
+    if (result.status === "available" && result.acknowledged) {
+      model.verifiedAt = result.testedAt
+    } else if (!inconclusive) {
+      // Definite failure (wrong reply, billing, not found, …): clear verification.
+      model.verifiedAt = undefined
+    }
+    // else: keep any prior verifiedAt through an inconclusive first/retest miss
     // T3: carry availability beside the unchanged legacy status. A 429 keeps
     // status "unknown" but now carries reason "rate_limited" (AV-AC-9).
     model.availability = availabilityForResult(result, result.testedAt)

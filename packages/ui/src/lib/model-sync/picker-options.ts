@@ -19,6 +19,7 @@
 
 import type { AvailabilityReason, ModelAvailability, ModelStatus } from '../../types/session'
 import { availabilityFromLegacy, blocking } from './availability'
+import { isSlowOrTransientProbeFailure } from './inconclusive-probe'
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string
 
@@ -68,17 +69,19 @@ const EMBEDDING_ONLY = /embedding model/i
  * unverifiable and failed models are left out: a model that merely exists in a
  * provider list proves nothing about whether it answers.
  *
- * Exception: a model the local Ollama server reports as installed
- * (`installedLocally`) is offered without a test. It costs nothing to call, so a
- * missing or failed test (a cold load that timed out, a reasoning model that
- * spent its token budget thinking) must not hide it. Embedding models stay out,
- * since they cannot chat.
+ * Exceptions:
+ *  - A model the local Ollama server reports as installed (`installedLocally`)
+ *    is offered without a test. It costs nothing to call, so a missing or failed
+ *    test must not hide it. Embedding models stay out, since they cannot chat.
+ *  - A timeout, network error or rate limit alone must not hide a model: local
+ *    warm-up and transient delays are not evidence it cannot answer.
  */
 export function isVerifiedForPicker(
   model: Pick<PickerModelLike, 'status' | 'verifiedAt' | 'installedLocally' | 'errorDetails'>,
 ): boolean {
   if (model.installedLocally) return !EMBEDDING_ONLY.test(model.errorDetails ?? '')
-  return model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0
+  if (model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0) return true
+  return model.status === 'unknown' && isSlowOrTransientProbeFailure(model.errorDetails)
 }
 
 /**

@@ -1,6 +1,8 @@
 /**
- * The "available models" mapping: for each provider, only the models whose
- * latest test succeeded.
+ * The "available models" mapping: for each provider, models that passed a
+ * prompt test, plus models whose latest probe was only slow/transient
+ * (timeout, network, rate limit). Those delays are not evidence the model
+ * cannot answer (local warm-up, brief network blips).
  *
  * Models that are not in the list, and why:
  *  - removed: the provider said the model is unavailable / not supported / gone
@@ -8,7 +10,8 @@
  *    deleted from the sync cache and never retested.
  *  - key rejected: the provider refused the API key, so nothing about the model
  *    is known. They are not retested until the key is changed.
- *  - not verified: no key, no tester for the provider/API, rate limit, timeout...
+ *  - not verified: no key, no tester for the provider/API, empty/wrong reply,
+ *    server error, …
  *
  * Pure over its inputs so it unit-tests without a server; the route and the
  * batch handler feed it the sync cache, removed list and key rejections.
@@ -17,6 +20,7 @@
 import { mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { homedir } from "node:os"
+import { isSlowOrTransientProbeFailure } from "../../../ui/src/lib/model-sync/inconclusive-probe"
 
 export interface AvailableModelEntry {
   id: string
@@ -37,7 +41,7 @@ export interface ProviderAvailability {
     removed: number
     /** Still listed, but the last test failed (status error / insufficient_funds). */
     failed: number
-    /** Unknown or never tested: no key, no tester, rate limit, timeout, key rejected... */
+    /** Unknown or never tested: no key, no tester, empty/wrong reply, server error, key rejected... */
     notVerified: number
   }
   /** Set while the provider's API key is rejected; models are not retested until it changes. */
@@ -54,7 +58,12 @@ export interface AvailableModelsMapping {
 interface SyncResultLike {
   providerId: string
   providerName: string
-  models: Array<{ id: string; name: string; status: string; apiFormat?: string }>
+  models: Array<{ id: string; name: string; status: string; apiFormat?: string; errorDetails?: string }>
+}
+
+function isListedAvailable(model: SyncResultLike["models"][number]): boolean {
+  if (model.status === "available") return true
+  return model.status === "unknown" && isSlowOrTransientProbeFailure(model.errorDetails)
 }
 
 export function buildAvailableModelsMapping(input: {
@@ -72,7 +81,7 @@ export function buildAvailableModelsMapping(input: {
 
   const providers: ProviderAvailability[] = input.results.map((result) => {
     const available: AvailableModelEntry[] = result.models
-      .filter((m) => m.status === "available")
+      .filter(isListedAvailable)
       .map((m) => ({ id: m.id, name: m.name, ...(m.apiFormat ? { apiFormat: m.apiFormat } : {}) }))
       .sort((a, b) => a.id.localeCompare(b.id))
     const failed = result.models.filter((m) => m.status === "error" || m.status === "insufficient_funds").length

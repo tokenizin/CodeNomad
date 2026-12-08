@@ -245,6 +245,44 @@ describe("available-only mapping", () => {
     assert.equal(built.providers[0].counts.notVerified, 1)
     assert.equal(built.generatedAt, 5)
   })
+
+  it("keeps timeout and network-delay probes in the available map", () => {
+    const built = mapping.buildAvailableModelsMapping({
+      results: [
+        {
+          providerId: "ollama",
+          providerName: "Ollama",
+          models: [
+            { id: "warm", name: "warm", status: "available" },
+            {
+              id: "cold",
+              name: "cold",
+              status: "unknown",
+              errorDetails: "Timeout: The operation was aborted.",
+            },
+            {
+              id: "net",
+              name: "net",
+              status: "unknown",
+              errorDetails: "Network error: fetch failed",
+            },
+            {
+              id: "empty",
+              name: "empty",
+              status: "unknown",
+              errorDetails: "Not verified: the model returned an empty reply",
+            },
+          ],
+        },
+      ],
+      removed: [],
+      keyRejections: [],
+      now: 9,
+    })
+    assert.deepEqual(built.map, { ollama: ["cold", "net", "warm"] })
+    assert.equal(built.providers[0].counts.available, 3)
+    assert.equal(built.providers[0].counts.notVerified, 1)
+  })
 })
 
 describe("acknowledgment of the test prompt", () => {
@@ -296,5 +334,34 @@ describe("acknowledgment of the test prompt", () => {
     replies.set("v-1", "no idea")
     service.applyModelTestResults([await test("v-1")])
     assert.equal(cached().verifiedAt, undefined)
+  })
+
+  it("a later timeout keeps a previously verified model available", async () => {
+    service.clearSyncCache()
+    const live = { data: ["v-slow"].map((id) => ({ id, name: id, type: "chat", recommended_api: "chat-completions", limit: { context: 1000, output: 100 } })) }
+    const f = globalThis.fetch
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/models") ? Response.json(live) : f(input as RequestInfo, init)) as typeof fetch
+    try {
+      await service.syncProviderModels("opencode-go", [])
+    } finally {
+      globalThis.fetch = f
+    }
+    const cached = () => service.getCachedModelMap().get("opencode-go/v-slow")!
+    service.applyModelTestResults([await test("v-slow")])
+    const verifiedAt = cached().verifiedAt
+    assert.ok(verifiedAt)
+
+    service.applyModelTestResults([{
+      providerId: "opencode-go",
+      modelId: "v-slow",
+      status: "unknown",
+      errorDetails: "Timeout: The operation was aborted.",
+      testedAt: Date.now(),
+      latencyMs: 15_000,
+    }])
+    assert.equal(cached().status, "available")
+    assert.equal(cached().verifiedAt, verifiedAt)
+    assert.equal(cached().errorDetails, undefined)
   })
 })

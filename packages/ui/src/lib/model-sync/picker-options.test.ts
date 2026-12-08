@@ -313,8 +313,26 @@ describe('isVerifiedForPicker', () => {
       isVerifiedForPicker({ installedLocally: true, status: 'unknown', errorDetails: 'Not verified: embedding model, it cannot acknowledge a chat prompt' }),
       false,
     )
-    // The exception is local only.
+    // Untested with no probe details stays hidden.
     assert.equal(isVerifiedForPicker({ status: 'unknown' }), false)
+  })
+
+  it('offers models whose latest probe was only a timeout, network delay or rate limit', () => {
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Timeout: The operation was aborted.' }),
+      true,
+    )
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Network error: fetch failed' }),
+      true,
+    )
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Rate limited: HTTP 429' }),
+      true,
+    )
+    // Server errors and empty replies stay hidden until a real acknowledgment.
+    assert.equal(isVerifiedForPicker({ status: 'unknown', errorDetails: 'Server error: HTTP 500' }), false)
+    assert.equal(isVerifiedForPicker({ status: 'unknown', errorDetails: 'Not verified: the model returned an empty reply' }), false)
   })
 
   it('auto-switch prefers a verified replacement over a larger unverified one', () => {
