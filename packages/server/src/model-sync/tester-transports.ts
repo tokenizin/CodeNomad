@@ -41,6 +41,58 @@ export interface OpenAIStyleRequest {
   body: Record<string, unknown>
 }
 
+/**
+ * Tool-call-only models (OpenRouter: "The toolcall model requires a non-empty
+ * 'tools' array; it can only respond with a tool choice") refuse the plain
+ * test prompt. They are not broken — the tester must send a tool for them to
+ * answer at all, so on this error the chat-completions test retries once with
+ * a minimal tool; the tool call it answers with is the acknowledgment.
+ */
+const TOOLS_REQUIRED = /requires a non-empty ['"]tools['"] array|can only respond with a tool choice/i
+
+const TEST_TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "acknowledge",
+      description: "Call this tool to acknowledge the test prompt.",
+      parameters: { type: "object", properties: { acknowledged: { type: "boolean", description: "Set to true to acknowledge." } } },
+    },
+  },
+]
+
+/**
+ * Some models reject the probe's `temperature: 0` outright — "This model
+ * accepts 'temperature' only with the value 1" — which says nothing about
+ * whether the model works. Retry once without the field so the provider applies
+ * its own default instead of reporting a false failure.
+ */
+const TEMPERATURE_REJECTED = /temperature/i
+const TEMPERATURE_INVALID = /invalid|only with|must be|out of range|accepts|not supported|between/i
+
+function withoutTemperature(body: Record<string, unknown>): Record<string, unknown> {
+  const { temperature, ...rest } = body as Record<string, unknown> & { temperature?: unknown }
+  return rest
+}
+
+/**
+ * Read an error response's JSON body without trusting it: a gateway may answer
+ * with an empty body or the literal `null`, and in Bun `response.json()`
+ * resolves to null for both. Accessing `.error` on that would throw a TypeError
+ * instead of being classified, so this always returns an object.
+ */
+async function readJsonObject(response: Response): Promise<Record<string, any>> {
+  const value = await response.json().catch(() => null)
+  return value !== null && typeof value === "object" ? (value as Record<string, any>) : {}
+}
+
+/** The provider's own message, falling back to the HTTP status line. */
+async function errorMessageOf(response: Response): Promise<string> {
+  const data = await readJsonObject(response)
+  const message = data.error?.message ?? data.message
+  return typeof message === "string" && message ? message : `HTTP ${response.status}: ${response.statusText}`
+}
+
 export async function testModelViaOpenAICompatible(options: TestModelOptions, request?: OpenAIStyleRequest): Promise<ModelTestResult> {
   const { providerId, modelId, apiKey, baseUrl, timeoutMs = DEFAULT_TIMEOUT } = options
   const startTime = Date.now()
@@ -51,28 +103,55 @@ export async function testModelViaOpenAICompatible(options: TestModelOptions, re
     max_tokens: TEST_MAX_TOKENS,
     temperature: 0,
   }
-  
-  try {
+
+  const send = (payload: Record<string, unknown>) => {
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
-    
-    const response = await fetch(`${baseUrl}${path}`, {
+    return fetch(`${baseUrl}${path}`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...(apiKey ? { "Authorization": `Bearer ${apiKey}` } : {}),
         ...providerHeaders(providerId),
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify(payload),
       signal: controller.signal,
-    })
-    
-    clearTimeout(timeoutId)
+    }).finally(() => clearTimeout(timeoutId))
+  }
+
+  try {
+    let response = await send(body)
     const latencyMs = Date.now() - startTime
-    
+
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
-      const errorMessage = errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`
+      let payload = body
+      let errorMessage = await errorMessageOf(response)
+
+      // Tools-required retry (default chat body only; the /responses shape differs).
+      if (!request && TOOLS_REQUIRED.test(errorMessage)) {
+        payload = { ...payload, tools: TEST_TOOLS }
+        const retried = await send(payload)
+        if (retried.ok) {
+          return acknowledgmentResult(options, Date.now() - startTime, "chat-completions", retried)
+        }
+        // Still refused: classify what the provider said to the proper request.
+        response = retried
+        errorMessage = await errorMessageOf(retried)
+      }
+
+      // Temperature-rejected retry: a model that only accepts one temperature
+      // (e.g. "accepts 'temperature' only with the value 1") still works — retry
+      // without the field so the provider applies its own default.
+      if (!request && TEMPERATURE_REJECTED.test(errorMessage) && TEMPERATURE_INVALID.test(errorMessage)) {
+        payload = withoutTemperature(payload)
+        const retried = await send(payload)
+        if (retried.ok) {
+          return acknowledgmentResult(options, Date.now() - startTime, "chat-completions", retried)
+        }
+        response = retried
+        errorMessage = await errorMessageOf(retried)
+      }
+
       const { status, details, unsupported } = classifyError(new Error(errorMessage))
       const gone = isGoneResponse(response.status, String(errorMessage))
       const result: ModelTestResult = {
@@ -138,7 +217,7 @@ export async function testModelViaAnthropic(options: TestModelOptions): Promise<
     const latencyMs = Date.now() - startTime
     
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
+      const errorData = await readJsonObject(response)
       const errorMessage = errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`
       const { status, details, unsupported } = classifyError(new Error(errorMessage))
       const gone = isGoneResponse(response.status, String(errorMessage))
@@ -198,7 +277,7 @@ export async function testModelViaGoogle(options: TestModelOptions): Promise<Mod
     const latencyMs = Date.now() - startTime
     
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
+      const errorData = await readJsonObject(response)
       const errorMessage = errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`
       const { status, details, unsupported } = classifyError(new Error(errorMessage))
       const gone = isGoneResponse(response.status, String(errorMessage))

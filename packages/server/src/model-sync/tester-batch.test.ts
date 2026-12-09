@@ -21,11 +21,13 @@ let mapping: typeof import("./available-models")
 let rejections: typeof import("./key-rejections")
 
 const realFetch = globalThis.fetch
-let requests: Array<{ url: string; model: string; auth: string | null }> = []
+let requests: Array<{ url: string; model: string; auth: string | null; tools: boolean }> = []
 /** model id → what the stubbed provider answers; default is a 200. */
 let answers = new Map<string, { status: number; message: string }>()
 /** model id → the text it replies with on a 200 (default "OK"). */
 let replies = new Map<string, string>()
+/** model id → the tools-required error it answers a tool-less request with; a retried request gets a tool call. */
+let toolCallers = new Map<string, string>()
 
 before(async () => {
   tester = await import("./tester")
@@ -35,9 +37,21 @@ before(async () => {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {}
     const auth = new Headers(init?.headers).get("authorization")
-    requests.push({ url: String(input), model: body.model, auth })
+    requests.push({ url: String(input), model: body.model, auth, tools: Array.isArray(body.tools) })
     const answer = answers.get(body.model)
     if (answer) return Response.json({ error: { message: answer.message } }, { status: answer.status })
+    const toolCall = toolCallers.get(body.model)
+    if (toolCall && !Array.isArray(body.tools)) return Response.json({ error: { message: toolCall } }, { status: 400 })
+    if (toolCall) {
+      return Response.json({
+        choices: [
+          {
+            message: { content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "acknowledge", arguments: "{}" } }] },
+            finish_reason: "tool_calls",
+          },
+        ],
+      })
+    }
     return Response.json({ choices: [{ message: { content: replies.get(body.model) ?? "OK" }, finish_reason: "stop" }] })
   }) as typeof fetch
 })
@@ -50,6 +64,7 @@ beforeEach(() => {
   requests = []
   answers = new Map()
   replies = new Map()
+  toolCallers = new Map()
   for (const { providerId } of rejections.keyRejections.list()) rejections.keyRejections.clear(providerId)
 })
 
@@ -362,5 +377,59 @@ describe("acknowledgment of the test prompt", () => {
     assert.equal(cached().status, "available")
     assert.equal(cached().verifiedAt, verifiedAt)
     assert.equal(cached().errorDetails, undefined)
+  })
+})
+
+describe("tool-call-only models", () => {
+  const test = (modelId: string) => tester.testModel({ providerId: "openai", modelId, apiKey: "k", timeoutMs: 2000 })
+  const TOOLS_REQUIRED = "The toolcall model requires a non-empty 'tools' array; it can only respond with a tool choice"
+
+  it("retries once with a tools array and verifies the tool-call reply", async () => {
+    toolCallers.set("scaledown/toolcall:free", TOOLS_REQUIRED)
+    const result = await test("scaledown/toolcall:free")
+    assert.equal(requests.length, 2, "the plain request is retried once with tools")
+    assert.equal(requests[0].tools, false)
+    assert.equal(requests[1].tools, true)
+    assert.equal(result.status, "available")
+    assert.equal(result.acknowledged, true)
+  })
+
+  it("does not retry models that answer the plain prompt", async () => {
+    const result = await test("plain-model")
+    assert.equal(requests.length, 1)
+    assert.equal(result.status, "available")
+  })
+
+  it("classifies the retry's own error when tools do not help", async () => {
+    const f = globalThis.fetch
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      if (!Array.isArray(body.tools)) return Response.json({ error: { message: TOOLS_REQUIRED } }, { status: 400 })
+      return Response.json({ error: { message: "HTTP 404: Not Found" } }, { status: 404 })
+    }) as typeof fetch
+    try {
+      const result = await test("toolcall-gone")
+      assert.equal(result.status, "error")
+      assert.match(result.errorDetails ?? "", /^Model not found/)
+      assert.equal(result.unsupported, true)
+    } finally {
+      globalThis.fetch = f
+    }
+  })
+})
+
+describe("version-group aliases with no endpoints", () => {
+  const MESSAGE = "No endpoints available for any model in version group for ~latest alias"
+
+  it("flags them as errors but keeps them in the list", () => {
+    const result = tester.classifyError(new Error(MESSAGE))
+    assert.equal(result.status, "error")
+    assert.match(result.details, /^Model unavailable: no live endpoints/)
+    assert.equal(result.unsupported, undefined, "possibly transient: never auto-removed")
+  })
+
+  it("explains the class in the recommendations", () => {
+    const result = tester.classifyError(new Error(MESSAGE))
+    assert.match(tester.buildRecommendations("openrouter", result.status, result.details).join(" "), /no live endpoints/)
   })
 })

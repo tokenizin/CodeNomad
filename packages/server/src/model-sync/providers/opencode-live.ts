@@ -1,7 +1,7 @@
 import type { ModelCapabilities } from "../../../../ui/src/types/session"
 
 /**
- * Live model list for the OpenCode-hosted endpoints (OpenCode Zen and OpenCode
+ * Live model list for the OpenCode-hosted endpoints (OpenCode and OpenCode
  * Go): `GET <base>/models`.
  *
  * Both endpoints answer without a key and return, per model: `type`, the

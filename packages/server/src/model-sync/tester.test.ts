@@ -178,6 +178,24 @@ describe("classifyError: period limits and desktop-only models", () => {
     assert.match(tester.classifyError(new Error("model_not_found")).details, /^Model not found/)
   })
 
+  it("treats a downed upstream endpoint as unverified, not a model error", () => {
+    // OpenCode answered "Upstream request failed: Endpoint is unavailable." for
+    // a live model. That is a transient server condition: the model stays in the
+    // list and is never auto-removed just because one endpoint is down.
+    for (const message of [
+      "Upstream request failed: Endpoint is unavailable.",
+      "Endpoint is unavailable.",
+    ]) {
+      const result = tester.classifyError(new Error(message))
+      assert.equal(result.status, "unknown")
+      assert.match(result.details, /^Server error: /)
+      assert.equal(result.unsupported, undefined)
+    }
+    // The version-group "no endpoints" answer is still a model-level error.
+    const group = tester.classifyError(new Error("No endpoints available for version group ~latest"))
+    assert.equal(group.status, "error")
+  })
+
   it("buildRecommendations explains both new classes", () => {
     const limit = tester.classifyError(new Error("daily limit reached"))
     assert.match(tester.buildRecommendations("openai", limit.status, limit.details).join(" "), /used up/)

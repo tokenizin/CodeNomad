@@ -1,10 +1,14 @@
 import { readFileSync, existsSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { homedir } from "node:os"
+import { parse as parseYaml } from "yaml"
+import { resolveConfigLocation } from "../config/location"
 import { findOpencodeJson } from "./opencode-config"
 import { getCachedModelMap } from "./sync-store"
 
-// Env vars checked (in order) after auth.json and opencode.json
+// Env vars checked (in order) before auth.json and opencode.json: an env var
+// the user set explicitly (server process env, or the CodeNomad env-settings
+// page persisted in config.yaml) must win over a stale stored login key.
 export const PROVIDER_KEY_ENV: Record<string, string[]> = {
   openrouter: ["OPENROUTER_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY"],
@@ -77,22 +81,70 @@ function loadProviderSettings(): Map<string, ProviderSettings> {
   return byProvider
 }
 
+let settingsEnvCache: { stamp: string; env: Record<string, string> } | null = null
+
+/**
+ * Environment variables from the CodeNomad env-settings page, persisted as
+ * `server.environmentVariables` in config.yaml. Those are injected into
+ * spawned OpenCode instances, not into this server's process.env, so read
+ * them from the file (cached on its mtime stamp, like provider settings).
+ */
+function loadSettingsEnv(): Record<string, string> {
+  const configPath = resolveConfigLocation(process.env.CLI_CONFIG ?? "~/.config/codenomad/config.json").configYamlPath
+  const stamp = fileStamp(configPath)
+  if (settingsEnvCache && settingsEnvCache.stamp === stamp) return settingsEnvCache.env
+  let env: Record<string, string> = {}
+  try {
+    const doc = parseYaml(readFileSync(configPath, "utf-8")) as Record<string, any> | null
+    const raw = doc?.server?.environmentVariables
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      env = Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[1].length > 0))
+    }
+  } catch {
+    env = {}
+  }
+  settingsEnvCache = { stamp, env }
+  return env
+}
+
 export function resolveApiKey(providerId: string, apiKey?: string): string | undefined {
   if (apiKey) return apiKey
-  const fromFiles = loadProviderSettings().get(providerId)?.apiKey
-  if (fromFiles) return fromFiles
-  for (const name of PROVIDER_KEY_ENV[providerId] ?? []) {
-    const value = process.env[name]
-    if (value) return value
+  const names = PROVIDER_KEY_ENV[providerId] ?? []
+  // Runtime-editable settings-page env first, then the server process env:
+  // both are explicit operator config and must outrank a stale auth.json key.
+  const settingsEnv = loadSettingsEnv()
+  for (const name of names) {
+    if (settingsEnv[name]) return settingsEnv[name]
   }
-  return undefined
+  for (const name of names) {
+    if (process.env[name]) return process.env[name]
+  }
+  return loadProviderSettings().get(providerId)?.apiKey
 }
 
 export function resolveBaseUrl(providerId: string, baseUrl?: string): string {
   let url = (baseUrl || loadProviderSettings().get(providerId)?.baseURL || getBaseUrlForProvider(providerId)).replace(/\/+$/, "")
-  // OpenCode Go's API lives under /v1 (https://opencode.ai/zen/go/v1)
+  // OpenCode Go's API lives under /v1 (https://opencode.ai/inference/go/openai/v1)
   if (providerId === "opencode-go" && !url.endsWith("/v1")) url += "/v1"
   return url
+}
+
+/**
+ * Base URL for Anthropic-shaped `/messages` models. OpenCode serves them on an
+ * Anthropic sibling of the OpenAI base (`.../inference/openai/v1` →
+ * `.../inference/anthropic/v1`) rather than under the OpenAI path, which 404s.
+ * Legacy `/zen/*` bases answer `/messages` themselves, and a custom `baseURL`
+ * (anything not on opencode.ai) is used as-is.
+ */
+export function resolveMessagesBaseUrl(providerId: string, baseUrl?: string): string {
+  const base = resolveBaseUrl(providerId, baseUrl)
+  if (providerId !== "opencode" && providerId !== "opencode-go") return base
+  try {
+    if (new URL(base).host !== "opencode.ai") return base
+  } catch {
+    return base
+  }
+  return base.replace(/\/openai\/v1$/, "/anthropic/v1")
 }
 
 /**
@@ -121,9 +173,9 @@ function getBaseUrlForProvider(providerId: string): string {
     case "nous":
       return "https://inference-api.nousresearch.com/v1"
     case "opencode-go":
-      return "https://opencode.ai/zen/go/v1"
+      return "https://opencode.ai/inference/go/openai/v1"
     case "opencode":
-      return "https://opencode.ai/zen/v1"
+      return "https://opencode.ai/inference/openai/v1"
     case "openrouter-fallback":
       return "http://127.0.0.1:11436/v1"
     case "ornith":

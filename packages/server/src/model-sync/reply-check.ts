@@ -38,6 +38,8 @@ export interface ReplyText {
   finish?: string
   /** The model produced reasoning but no answer text (it was working, the budget ran out). */
   thoughtOnly?: boolean
+  /** The model answered with a tool call instead of text (tool-call-only models). */
+  toolCall?: boolean
 }
 
 export function extractReply(format: ReplyFormat, body: unknown): ReplyText {
@@ -45,9 +47,12 @@ export function extractReply(format: ReplyFormat, body: unknown): ReplyText {
   switch (format) {
     case "chat-completions": {
       const choice = record(Array.isArray(b.choices) ? b.choices[0] : undefined)
+      const message = record(choice.message)
       return {
-        text: textOf(record(choice.message).content),
+        text: textOf(message.content),
         finish: typeof choice.finish_reason === "string" ? choice.finish_reason : undefined,
+        // Tool-call-only models answer with a tool call instead of text.
+        toolCall: Array.isArray(message.tool_calls) && message.tool_calls.length > 0,
       }
     }
     case "messages": {
@@ -92,6 +97,9 @@ const ACKNOWLEDGES = /\bok(ay)?\b/i
 export function judgeAcknowledgment(reply: ReplyText): AckVerdict {
   const text = reply.text.trim()
   if (!text && reply.thoughtOnly) return { kind: "acknowledged", reply: "(reasoning only)" }
+  // A tool-call-only model answers the prompt with a tool call; the call is
+  // the acknowledgment (the tester's tool is the only one it can call).
+  if (!text && reply.toolCall) return { kind: "acknowledged", reply: "(tool call)" }
   if (!text) return { kind: "empty", finish: reply.finish }
   return ACKNOWLEDGES.test(text) ? { kind: "acknowledged", reply: text } : { kind: "wrong", reply: text }
 }

@@ -6,12 +6,12 @@ import { testModelViaOllama } from "./tester-ollama"
 const realFetch = globalThis.fetch
 let bodies: Array<Record<string, any>> = []
 
-function mockOllama(handler: (body: Record<string, any>) => Response) {
+function mockOllama(handler: (url: string, body: Record<string, any>) => Response) {
   bodies = []
-  globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
     const body = JSON.parse(String(init?.body ?? "{}"))
     bodies.push(body)
-    return handler(body)
+    return handler(String(url), body)
   }) as typeof fetch
 }
 
@@ -34,7 +34,7 @@ describe("testModelViaOllama", () => {
   })
 
   it("retries once without the think flag when the model rejects it", async () => {
-    mockOllama((body) =>
+    mockOllama((_url, body) =>
       "think" in body ? json({ error: '"qwen3:8b" does not support thinking' }, 400) : json({ response: "Ok.", done_reason: "stop" }),
     )
     const result = await run()
@@ -62,5 +62,51 @@ describe("testModelViaOllama", () => {
     const result = await run()
     assert.equal(result.status, "unknown")
     assert.match(result.errorDetails ?? "", /empty reply/)
+  })
+
+  const embedRun = () =>
+    testModelViaOllama({ providerId: "ollama", modelId: "nomic-embed-text:latest", baseUrl: "http://ollama.test" })
+
+  it("keeps an embedding model unverified when /api/embed confirms it", async () => {
+    mockOllama((url) =>
+      url.endsWith("/api/generate")
+        ? json({ error: '"nomic-embed-text:latest" does not support generate' }, 400)
+        : json({ embeddings: [[0.1, 0.2]] }),
+    )
+    const result = await embedRun()
+    assert.equal(result.status, "unknown")
+    assert.match(result.errorDetails ?? "", /embedding model/)
+    assert.ok(!result.unsupported, "an embedding model is not a broken chat model")
+  })
+
+  it("probes the legacy /api/embeddings endpoint when /api/embed is missing", async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      const target = String(url)
+      urls.push(target)
+      if (target.endsWith("/api/generate")) return json({ error: '"nomic-embed-text:latest" does not support generate' }, 400)
+      if (target.endsWith("/api/embed")) return json({ error: "404 page not found" }, 404)
+      return json({ embedding: [0.1, 0.2] })
+    }) as typeof fetch
+    try {
+      const result = await embedRun()
+      assert.equal(result.status, "unknown")
+      assert.match(result.errorDetails ?? "", /embedding model/)
+      assert.ok(urls.some((u) => u.endsWith("/api/embeddings")), "the legacy endpoint was probed")
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+
+  it("reports a non-generating model as unverified when no embed probe answers", async () => {
+    mockOllama((url) =>
+      url.endsWith("/api/generate")
+        ? json({ error: '"strange-model" does not support generate' }, 400)
+        : json({ error: "404 page not found" }, 404),
+    )
+    const result = await testModelViaOllama({ providerId: "ollama", modelId: "strange-model", baseUrl: "http://ollama.test" })
+    assert.equal(result.status, "unknown")
+    assert.match(result.errorDetails ?? "", /does not support text generation/)
+    assert.match(result.errorDetails ?? "", /embedding model/)
   })
 })

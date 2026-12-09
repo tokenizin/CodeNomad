@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto"
 
 // OpenCode Go rejects requests without a session header ("Request is missing
 // x-opencode-session and cannot be routed efficiently"). OpenCode sends its
-// session id (ses_...); use one id per server process for test calls. Zen takes
-// the same header, so both OpenCode endpoints get it.
+// session id (ses_...); use one id per server process for test calls. OpenCode
+// takes the same header, so both OpenCode endpoints get it.
 const OPENCODE_TEST_SESSION = `ses_${randomUUID().replace(/-/g, "")}`
 
 export function providerHeaders(providerId: string): Record<string, string> {

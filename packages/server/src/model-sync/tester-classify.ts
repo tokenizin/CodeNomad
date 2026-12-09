@@ -90,7 +90,7 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
     lower.includes("payment") ||
     lower.includes("402") ||
     lower.includes("insufficient_funds") ||
-    // OpenCode Zen: a free model whose daily allowance is used up (429 FreeUsageLimitError)
+    // OpenCode: a free model whose daily allowance is used up (429 FreeUsageLimitError)
     lower.includes("free usage limit")
   ) {
     return { status: "insufficient_funds", details: message }
@@ -120,6 +120,20 @@ export function classifyError(error: unknown): { status: ModelStatus; details: s
   // Exists, but needs the user's own upstream key.
   if (lower.includes("byok")) {
     return { status: "error", details: `Needs your own provider key (BYOK): ${message}`, unsupported: true }
+  }
+
+  // Version-group aliases (OpenRouter "~latest") whose whole group has no live
+  // endpoints: nothing can route to the model right now. Definite for the
+  // moment but possibly transient, so flag it — never auto-remove it.
+  if (/no endpoints available/i.test(message) && /(version group|~latest|alias)/i.test(message)) {
+    return { status: "error", details: `Model unavailable: no live endpoints for this model's version group: ${message}` }
+  }
+
+  // A specific upstream endpoint is down ("Upstream request failed: Endpoint is
+  // unavailable."). That says nothing about the model — it can come back — so it
+  // is unverified, not a model error, and is never auto-removed.
+  if (/\bendpoint (is )?unavailable\b/i.test(message)) {
+    return { status: "unknown", details: `Server error: ${message}` }
   }
 
   // The provider answers for the model but says it cannot serve it:

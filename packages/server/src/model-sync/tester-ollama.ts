@@ -7,18 +7,30 @@ import type { ModelTestResult, TestModelOptions } from "./tester-types"
 // Local models can take a long time to load from disk on first use
 const OLLAMA_MIN_TIMEOUT = Number(process.env.OLLAMA_TEST_TIMEOUT_MS) || 60_000
 
+/**
+ * Does this model embed? /api/embed is the current endpoint; older servers
+ * only serve the legacy /api/embeddings. Either answering means the model
+ * exists and embeds — it just cannot chat.
+ */
 async function testOllamaEmbedding(baseUrl: string, modelId: string, timeoutMs: number): Promise<boolean> {
-  try {
-    const response = await fetch(`${baseUrl}/api/embed`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: modelId, input: "test" }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    return response.ok
-  } catch {
-    return false
+  const probes: Array<{ path: string; body: Record<string, unknown> }> = [
+    { path: "/api/embed", body: { model: modelId, input: "test" } },
+    { path: "/api/embeddings", body: { model: modelId, prompt: "test" } },
+  ]
+  for (const { path, body } of probes) {
+    try {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (response.ok) return true
+    } catch {
+      // This endpoint did not answer; try the next one.
+    }
   }
+  return false
 }
 
 export async function testModelViaOllama(options: TestModelOptions): Promise<ModelTestResult> {
@@ -58,14 +70,25 @@ export async function testModelViaOllama(options: TestModelOptions): Promise<Mod
     const latencyMs = Date.now() - startTime
     
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}))
+      const errorData = (await response.json().catch(() => null)) ?? {}
       const errorMessage = errorData.error || `HTTP ${response.status}: ${response.statusText}`
-      // Embedding models can't generate text; check them with /api/embed instead
+      // A model that refuses to generate at all is not a chat model: Ollama
+      // answers "does not support generate" for embedding models. Confirm with
+      // the embed endpoints; either way it cannot acknowledge a chat prompt,
+      // so it stays unverified rather than failing as a broken chat model.
       if (String(errorMessage).includes("does not support generate")) {
-        if (await testOllamaEmbedding(baseUrl, modelId, timeoutMs)) {
-          // An embedding model cannot answer the prompt, so it is not a chat model for the picker.
-          const details = "Not verified: embedding model, it cannot acknowledge a chat prompt"
-          return { providerId, modelId, status: "unknown", latencyMs: Date.now() - startTime, errorDetails: details, testedAt: Date.now() }
+        const embeds = await testOllamaEmbedding(baseUrl, modelId, timeoutMs)
+        const details = embeds
+          ? "Not verified: embedding model, it cannot acknowledge a chat prompt"
+          : "Not verified: this model does not support text generation (likely an embedding model), so it cannot acknowledge a chat prompt"
+        return {
+          providerId,
+          modelId,
+          status: "unknown",
+          latencyMs: Date.now() - startTime,
+          errorDetails: details,
+          recommendations: buildRecommendations(providerId, "unknown", details),
+          testedAt: Date.now(),
         }
       }
       const { status, details, unsupported } = classifyError(new Error(errorMessage))

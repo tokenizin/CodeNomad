@@ -233,7 +233,7 @@
     },
     "openrouter-fallback": {
       "npm": "@ai-sdk/openai-compatible",
-      "name": "GLM-5.3-Flash (NIM) → Ollama qwen3.6 → Zen fallback (shim :11436)",
+      "name": "GLM-5.3-Flash (NIM) → Ollama qwen3.6 → OpenCode fallback (shim :11436)",
       "options": {
         "baseURL": "http://127.0.0.1:11436/v1"
       },
@@ -241,7 +241,7 @@
       "models": {
         "auto": {
           "id": "auto",
-          "name": "GLM-5.3-Flash (NIM) with automatic Qwen 3.6 / Zen fallback",
+          "name": "GLM-5.3-Flash (NIM) with automatic Qwen 3.6 / OpenCode fallback",
           "tool_call": true,
           "reasoning": true,
           "attachment": false,
@@ -260,7 +260,7 @@
       "name": "OpenCode Go (MiMo V2.5)",
       "apiKey": "${OPENCODE_GO_API_KEY:-ollama}",
       "options": {
-        "baseURL": "https://opencode.ai/zen/go"
+        "baseURL": "https://opencode.ai/inference/go/openai/v1"
       },
       "models": {
         "mimo-v2.5": {

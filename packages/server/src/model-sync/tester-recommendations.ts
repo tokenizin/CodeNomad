@@ -15,7 +15,7 @@ const RECOMMENDATION_DOCS: Record<string, { url: string; label: string }> = {
   nvidia: { url: "https://build.nvidia.com/settings/api-keys", label: "NVIDIA NIM keys" },
   nous: { url: "https://inference-api.nousresearch.com/", label: "Nous Research Inference API" },
   "opencode-go": { url: "https://opencode.ai/docs/go/", label: "OpenCode Go docs" },
-  opencode: { url: "https://opencode.ai/docs/zen/", label: "OpenCode Zen docs" },
+  opencode: { url: "https://opencode.ai/docs/console/models/", label: "OpenCode docs" },
   ollama: { url: "https://github.com/ollama/ollama/blob/main/docs/faq.md", label: "Ollama FAQ" },
 }
 
@@ -49,6 +49,8 @@ export function buildRecommendations(
     out.push("The provider returned a 5xx server error. Retry later; if it persists check the provider status page.")
   } else if (status === "unknown" && lower.startsWith("network error")) {
     out.push("Network unreachable. Verify connectivity and the provider base URL, then test again.")
+  } else if (status === "unknown" && lower.includes("embedding model")) {
+    out.push("This is an embedding model: it cannot answer chat prompts, so the model picker does not offer it for chat. Remove it from the model list if you do not use it for embeddings.")
   } else if (status === "insufficient_funds" && lower.startsWith("usage limit reached")) {
     out.push("The daily/weekly/monthly allowance for this key or plan is used up. Wait for the limit to reset, upgrade the plan, or switch to another key or provider.")
     if (keyDocs) out.push(`Check usage and limits at ${keyDocs.label}: ${keyDocs.url}`)
@@ -64,6 +66,8 @@ export function buildRecommendations(
       out.push("This model requires your own upstream provider key (BYOK) configured in the provider account settings. It is removed from the model list.")
     } else if (lower.includes("privacy settings") || lower.includes("guardrail")) {
       out.push("Your account's privacy/data-policy settings block this model. Adjust them in the provider console, or the model stays removed.")
+    } else if (lower.includes("no live endpoints")) {
+      out.push("Nothing can route to this model right now: its version group has no live endpoints. This can be temporary — test again later; if it persists, the model family appears retired and you can remove it from the model list.")
     } else if (lower.includes("retired") || lower.includes("not found")) {
       out.push("The provider no longer offers this model. It is removed from the model list; re-sync will not bring it back.")
     }

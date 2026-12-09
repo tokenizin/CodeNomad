@@ -12,7 +12,7 @@ import { keyRejections } from "./key-rejections"
 import { isKeyRejection } from "./tester-classify"
 import { TEST_PROMPT, TEST_MAX_TOKENS } from "./tester-constants"
 import { testModelViaOllama } from "./tester-ollama"
-import { PROVIDER_KEY_ENV, resolveApiFormat, resolveApiKey, resolveBaseUrl } from "./tester-provider-settings"
+import { PROVIDER_KEY_ENV, resolveApiFormat, resolveApiKey, resolveBaseUrl, resolveMessagesBaseUrl } from "./tester-provider-settings"
 import { buildRecommendations } from "./tester-recommendations"
 import { testModelViaAnthropic, testModelViaGoogle, testModelViaOpenAICompatible } from "./tester-transports"
 import type { ModelTestResult, TestModelOptions } from "./tester-types"
@@ -29,7 +29,8 @@ function testModelViaApiFormat(options: TestModelOptions, apiFormat: string): Pr
     case "chat-completions":
       return testModelViaOpenAICompatible(options)
     case "messages":
-      return testModelViaAnthropic(options)
+      // OpenCode's Anthropic models live on a sibling base, not the OpenAI path.
+      return testModelViaAnthropic({ ...options, baseUrl: resolveMessagesBaseUrl(options.providerId, options.baseUrl) })
     case "responses":
       // max_output_tokens has a floor of 16 on the Responses API.
       return testModelViaOpenAICompatible(options, {

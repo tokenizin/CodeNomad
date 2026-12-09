@@ -13,7 +13,7 @@ import {
   transformOpenCodeGoModels,
 } from "./opencode-go"
 
-/** Entries shaped like the real `GET https://opencode.ai/zen/go/v1/models` answer. */
+/** Entries shaped like the real `GET https://opencode.ai/inference/go/openai/v1/models` answer. */
 const LIVE_BODY = {
   object: "list",
   data: [

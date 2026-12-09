@@ -16,6 +16,10 @@ const DESKTOP_ONLY = [
   "The provider only serves this model through its own desktop app, so it cannot be called from here. Use it in that app, or remove it from the model list.",
 ]
 
+const EMBEDDING = [
+  "This is an embedding model: it cannot answer chat prompts, so the model picker does not offer it for chat. Remove it from the model list if you do not use it for embeddings.",
+]
+
 const BY_STATUS_KIND: Record<string, string[]> = {
   key: [
     "Create or copy an API key in the provider console, then set it via the provider environment variable, provider.<id>.options.apiKey in opencode.json, or `opencode auth login`.",
@@ -27,12 +31,17 @@ const BY_STATUS_KIND: Record<string, string[]> = {
     "The provider did not answer within the timeout. For local providers verify the server is running (e.g. `ollama serve`), then raise the timeout and test again.",
   ],
   other: ["The result was inconclusive. Test again later; check the provider status page for outages."],
-  error: ["The provider no longer offers this model or rejects it for this account. It is removed from the model list."],
+  // Rows only reach the dialog while they stay in the list: removed models
+  // drop out of the table, so an error row is never one that was auto-removed.
+  error: [
+    "The provider rejected this model or the test failed with a definite error. The model stays in the list until you remove it — test again first if the failure may be transient.",
+  ],
 }
 
 export function localRecommendations(model: Pick<SyncedModelRow, "status" | "errorDetails">): string[] {
   const special = errorTypeOf(model)
   if (special === "usage_limit") return USAGE_LIMIT
   if (special === "desktop_only") return DESKTOP_ONLY
+  if (/embedding model/i.test(model.errorDetails ?? "")) return EMBEDDING
   return BY_STATUS_KIND[statusKind(model)] ?? []
 }

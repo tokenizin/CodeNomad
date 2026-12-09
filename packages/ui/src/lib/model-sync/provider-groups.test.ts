@@ -84,23 +84,34 @@ describe("apiFormat on rows and the test request preview", () => {
   })
 
   it("shows the endpoint and body the server really sends for each API", () => {
-    const responses = testRequestFor({ modelId: "grok-4.7", apiFormat: "responses" }) as any
+    const responses = testRequestFor({ providerId: "opencode-go", modelId: "grok-4.7", apiFormat: "responses" }) as any
     assert.equal(responses.endpoint, "/responses")
     assert.equal(responses.body.model, "grok-4.7")
     assert.ok(responses.body.input)
     assert.equal(responses.body.messages, undefined)
 
-    const messages = testRequestFor({ modelId: "claude-haiku-5-5", apiFormat: "messages" }) as any
+    const messages = testRequestFor({ providerId: "opencode-go", modelId: "claude-haiku-5-5", apiFormat: "messages" }) as any
     assert.equal(messages.endpoint, "/messages")
     assert.equal(messages.body.messages[0].role, "user")
 
-    const chat = testRequestFor({ modelId: "deepseek-v4-pro" }) as any
+    const chat = testRequestFor({ providerId: "openrouter", modelId: "deepseek-v4-pro" }) as any
     assert.equal(chat.endpoint, "/chat/completions")
     assert.equal(chat.body.temperature, 0)
+    assert.match(chat.note, /tools array/, "the tools-required retry is disclosed")
+  })
+
+  it("shows the Ollama generate request, not an OpenAI-style one", () => {
+    const ollama = testRequestFor({ providerId: "ollama", modelId: "qwen3:8b" }) as any
+    assert.equal(ollama.endpoint, "/api/generate")
+    assert.equal(ollama.body.model, "qwen3:8b")
+    assert.equal(ollama.body.prompt, "Say 'OK' if you can receive this message.")
+    assert.equal(ollama.body.stream, false)
+    assert.equal(ollama.body.think, false)
+    assert.equal(ollama.body.messages, undefined)
   })
 
   it("explains that unprobed APIs send no request", () => {
-    const unknown = testRequestFor({ modelId: "gemini-4-argon", apiFormat: "interactions" }) as any
+    const unknown = testRequestFor({ providerId: "opencode", modelId: "gemini-4-argon", apiFormat: "interactions" }) as any
     assert.equal(unknown.endpoint, undefined)
     assert.match(unknown.note, /interactions/)
   })
