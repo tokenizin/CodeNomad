@@ -1,8 +1,8 @@
 import Busboy, { type BusboyHeaders } from "@fastify/busboy"
 import type { FastifyInstance } from "fastify"
 import type { StarGuardJwtHandler, StarGuardPayload } from "../../auth/starguard-jwt"
-import { findSessionsByRecordingFile } from "../../lib/tokidapp-queries"
-import { getLocalSessionsByFile } from "./local-recordings"
+import { deleteRecording, findRecordingById, findRecordingsByFile } from "../../lib/tokidapp-queries"
+import { RECORDINGS_DIR, deleteLocalRecording, getLocalRecording, getLocalRecordingsByFile } from "./local-recordings"
 import { mayUseSession, readGuest } from "./tokidapp-direct-helpers"
 import { TUNNEL_PUBLIC_URL } from "./tokidapp-shared"
 import { apiPost } from "../../plugins/tokidapp/orchestrator/starguard-client"
@@ -20,13 +20,14 @@ import path from "path"
  */
 async function mayPlay(guest: StarGuardPayload, filename: string): Promise<boolean> {
   if (!/^[\w-]+\.webm$/.test(filename)) return false
-  const sessions = new Set([...await findSessionsByRecordingFile(filename), ...getLocalSessionsByFile(filename)])
+  const recordings = [...await findRecordingsByFile(filename), ...getLocalRecordingsByFile(filename)]
+  const sessions = new Set(recordings.map((recording) => recording.sessionId))
   for (const session of sessions) if (!(await mayUseSession(guest, session))) return false
   return sessions.size > 0
 }
 
 export function registerRecordingRoutes(app: FastifyInstance, starGuardJwtHandler?: StarGuardJwtHandler) {
-  const recordingsDir = path.join(os.homedir(), ".config", "codenomad", "recordings")
+  const recordingsDir = RECORDINGS_DIR
   fs.mkdirSync(recordingsDir, { recursive: true })
 
   app.register(async (instance) => {
@@ -80,6 +81,47 @@ export function registerRecordingRoutes(app: FastifyInstance, starGuardJwtHandle
       } catch (error) {
         reply.code(500)
         return { error: "Failed to serve recording" }
+      }
+    })
+
+    // Delete a recording and its audio. Other paths, such as .../cleanup, are the sidecar's.
+    instance.delete("/api/tokidapp/recordings/:id(^[0-9a-f-]{36}$)", async (request, reply) => {
+      const { id } = request.params as { id: string }
+      try {
+        const guest = await readGuest(request, starGuardJwtHandler)
+        const local = getLocalRecording(id)
+        // Without a database there are only local recordings, and only owners: a guest's session cannot be checked
+        let dbDown = false
+        const stored = await findRecordingById(id).catch((error) => {
+          if (guest || !local) throw error
+          dbDown = true
+          return undefined
+        })
+        const recording = stored ?? local
+        if (!recording || (guest && !(await mayUseSession(guest, recording.sessionId)))) {
+          reply.code(404)
+          return { error: "Recording not found" }
+        }
+        const filename = /^\/api\/tokidapp\/recordings\/files\/([\w-]+\.webm)$/.exec(recording.blobUrl)?.[1]
+        if (!filename) {
+          reply.code(409)
+          return { error: "The audio of this recording is not stored on this server" }
+        }
+
+        // The audio belongs to the recording that named it first; one naming it later cannot delete it,
+        // nor keep it from being deleted. It goes first: if that fails, the recording stays listed.
+        const sameFile = [...(dbDown ? [] : await findRecordingsByFile(filename)), ...getLocalRecordingsByFile(filename)]
+        const since = new Date(recording.createdAt).getTime()
+        if (!sameFile.some((other) => other.id !== id && new Date(other.createdAt).getTime() < since)) {
+          fs.rmSync(path.join(recordingsDir, filename), { force: true })
+        }
+        if (stored) await deleteRecording(id)
+        deleteLocalRecording(id)
+        return { ok: true }
+      } catch (error) {
+        request.log.error({ err: error }, "Failed to delete recording")
+        reply.code(500)
+        return { error: "Failed to delete recording" }
       }
     })
   })

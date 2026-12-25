@@ -20,6 +20,10 @@ function addRecording(recording: SessionRecording) {
   setRecordings((prev) => [recording, ...prev.filter((other) => other.id !== recording.id)])
 }
 
+function removeRecording(id: string) {
+  setRecordings((prev) => prev.filter((recording) => recording.id !== id))
+}
+
 function resetState() {
   setState("idle")
   setIsRecording(false)
@@ -40,6 +44,7 @@ export const voiceConversationStore: VoiceConversationStore = {
   recordings,
   setRecordings,
   addRecording,
+  removeRecording,
   lastError,
   setLastError,
   audioLevel,

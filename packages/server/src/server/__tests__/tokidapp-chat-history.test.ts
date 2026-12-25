@@ -59,7 +59,7 @@ afterAll(async () => {
 })
 
 /** `user` null is an owner signed in by session, whose requests carry no token. */
-async function call(user: string | null, method: "GET" | "POST" | "PUT", url: string, payload?: object) {
+async function call(user: string | null, method: "GET" | "POST" | "PUT" | "DELETE", url: string, payload?: object) {
   const token = user && await new SignJWT({ userId: user, email: `${user}@example.com`, role: user === "admin" ? "ADMIN" : "USER" })
     .setProtectedHeader({ alg: "HS256" }).setExpirationTime("1h").sign(new TextEncoder().encode(SECRET))
   return app.inject({ method, url: `/api/tokidapp${url}`, payload, headers: token ? { authorization: `Bearer ${token}` } : {} })
@@ -140,6 +140,52 @@ describe("recordings", () => {
     await save(null, "mine", "b.webm")
     expect(count('"TokiDAPPAudioRecording"')).toBe(1)
     expect(await list(null, "mine")).toBe(1)
+  })
+
+  const remove = async (user: string | null, id: string) => (await call(user, "DELETE", `/recordings/${id}`)).statusCode
+  const exists = (file: string) => fs.existsSync(path.join(recordings, file))
+  const saveNew = async (user: string | null, sessionId: string, file: string) => {
+    fs.writeFileSync(path.join(recordings, file), "audio")
+    await Bun.sleep(3)
+    return (await save(user, sessionId, file)).json().id as string
+  }
+
+  test("deleting a recording removes its audio and every trace of it; a guest can only delete their own", async () => {
+    const mine = await saveNew("guest", "mine", "a.webm")
+    const theirs = await saveNew(null, "theirs", "b.webm")
+    const coding = await saveNew(null, "coding-session", "c.webm")
+    expect([await remove("guest", theirs), await remove("guest", coding), await remove(null, crypto.randomUUID())]).toEqual([404, 404, 404])
+    expect([exists("a.webm"), exists("b.webm"), exists("c.webm")]).toEqual([true, true, true])
+
+    expect([await remove("guest", mine), await remove(null, coding)]).toEqual([200, 200])
+    expect([exists("a.webm"), exists("b.webm"), exists("c.webm")]).toEqual([false, true, false])
+    expect([await list(null, "mine"), await list(null, "coding-session"), await list(null, "theirs")]).toEqual([0, 0, 1])
+    expect(count('"TokiDAPPAudioRecording"')).toBe(1)
+  })
+
+  test("naming someone's audio file neither deletes it nor keeps it from being deleted", async () => {
+    const theirs = await saveNew(null, "theirs", "b.webm")
+    const naming = [await saveNew("guest", "mine", "b.webm"), await saveNew("guest", "mine", "b.webm")]
+    expect(await remove("guest", naming[0])).toBe(200)
+    expect(exists("b.webm")).toBe(true)
+    expect(await remove(null, theirs)).toBe(200)
+    expect(exists("b.webm")).toBe(false)
+  })
+
+  test("without a database an owner can delete, a guest cannot", async () => {
+    dbDown = true
+    const id = await saveNew(null, "mine", "a.webm")
+    expect(await remove("guest", id)).toBe(500)
+    expect(exists("a.webm")).toBe(true)
+    expect(await remove(null, id)).toBe(200)
+    expect([exists("a.webm"), await list(null, "mine")]).toEqual([false, 0])
+  })
+
+  test("a recording whose audio is elsewhere is kept, and other delete paths are left alone", async () => {
+    const saved = await call(null, "POST", "/recordings", { sessionId: "mine", blobUrl: "https://blob.example/a.webm", duration: 5 })
+    expect(await remove(null, saved.json().id)).toBe(409)
+    expect(await list(null, "mine")).toBe(1)
+    expect((await call(null, "DELETE", "/recordings/cleanup")).json().message).toContain("not found")
   })
 
   test("a guest gets nothing while the database is down", async () => {

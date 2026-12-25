@@ -80,6 +80,7 @@ export interface VoiceConversationStore {
   recordings: Accessor<SessionRecording[]>
   setRecordings: Setter<SessionRecording[]>
   addRecording: (recording: SessionRecording) => void
+  removeRecording: (id: string) => void
   lastError: Accessor<string | null>
   setLastError: Setter<string | null>
   audioLevel: Accessor<number>
