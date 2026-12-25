@@ -9,7 +9,7 @@
  * language, encoding, endpointing, and sends KeepAlive messages every 5s.
  *
  * TTS: connects to `wss://api.deepgram.com/v1/speak` with configurable voice
- * (Aura-2 catalog), encoding, sample rate, and provides a `speak(text)` / flush
+ * (Aura and Aura-2), encoding, sample rate, and provides a `speak(text)` / flush
  * / close lifecycle.
  */
 
@@ -22,7 +22,7 @@ const DEEPGRAM_ENABLED = process.env.DEEPGRAM_ENABLED?.trim() === "true"
 const DEEPGRAM_LIVE_STT_MODEL = process.env.DEEPGRAM_LIVE_STT_MODEL?.trim() || "nova-3"
 const DEEPGRAM_TTS_VOICE = process.env.DEEPGRAM_TTS_VOICE?.trim() || "aura-asteria-en"
 
-// ── Aura-2 Voice Catalog ────────────────────────────────────────────────
+// ── Aura Voice Catalog ────────────────────────────────────────────────
 
 const KNOWN_AURA_VOICES = [
   "aura-asteria-en",
@@ -39,15 +39,25 @@ const KNOWN_AURA_VOICES = [
   "aura-zeus-en",
 ] as const
 
-/** Valid Aura-2 TTS voice identifiers. */
-export type DeepgramVoiceId = (typeof KNOWN_AURA_VOICES)[number]
+/** Aura voices, listed above, and Aura-2 voices, e.g. "aura-2-thalia-en". */
+export type DeepgramVoiceId = (typeof KNOWN_AURA_VOICES)[number] | `aura-2-${string}`
 
 const VALID_VOICES = new Set<string>(KNOWN_AURA_VOICES)
 
-function normalizeVoice(voice?: string): DeepgramVoiceId {
-  const v = (voice || DEEPGRAM_TTS_VOICE).trim().toLowerCase()
-  if (VALID_VOICES.has(v)) return v as DeepgramVoiceId
-  console.warn("[deepgram-speech] Unknown voice:", v, "— falling back to aura-asteria-en")
+const isKnownVoice = (voice: string): voice is DeepgramVoiceId =>
+  VALID_VOICES.has(voice) || /^aura-2-[a-z]+-[a-z]{2}$/.test(voice)
+
+/**
+ * The voice a request gets: the one it names, else the configured one. Names of other engines'
+ * voices reach this too, as after a fallback from OpenAI.
+ */
+export function resolveDeepgramVoice(voice?: unknown): DeepgramVoiceId {
+  for (const candidate of [voice, DEEPGRAM_TTS_VOICE]) {
+    if (typeof candidate !== "string" || !candidate.trim()) continue
+    const name = candidate.trim().toLowerCase()
+    if (isKnownVoice(name)) return name
+    console.warn("[deepgram-speech] Unknown voice:", name)
+  }
   return "aura-asteria-en"
 }
 
@@ -251,7 +261,8 @@ export function createDeepgramSTTConnection(
         console.warn("[deepgram-speech] STT sendAudio dropped — connection not open")
         return
       }
-      ws.send(chunk)
+      // Clients send base64. Deepgram takes audio only as binary; text it reads as control messages
+      ws.send(typeof chunk === "string" ? Buffer.from(chunk, "base64") : chunk)
     },
 
     close(): void {
@@ -273,7 +284,7 @@ export function createDeepgramSTTConnection(
  * chunks via `onAudio(base64Chunk)`. Call `flush()` to flush audio buffer.
  * Call `close()` when done.
  *
- * @param voice - Aura-2 voice ID (default from DEEPGRAM_TTS_VOICE env)
+ * @param voice - Aura or Aura-2 voice ID (default from DEEPGRAM_TTS_VOICE env)
  * @param callbacks - Event callbacks
  * @returns A DeepgramTTSConnection handle
  */
@@ -281,10 +292,12 @@ export function createDeepgramTTSConnection(
   voice?: DeepgramVoiceId | string,
   callbacks?: DeepgramTTSCallbacks,
 ): DeepgramTTSConnection {
-  const resolvedVoice = normalizeVoice(voice)
+  const resolvedVoice = resolveDeepgramVoice(voice)
   const { onAudio, onFlushed, onError, onClose } = callbacks || {}
 
+  // The voice belongs to the connection: Deepgram takes it only here, not in messages
   const params = new URLSearchParams({
+    model: resolvedVoice,
     encoding: "linear16",
     sample_rate: "24000",
   })
@@ -297,9 +310,18 @@ export function createDeepgramTTSConnection(
   const ws = new WebSocket(url, { headers })
 
   let closed = false
+  /** Messages sent while connecting, such as the greeting. */
+  const beforeOpen: string[] = []
+
+  function sendMessage(message: object): void {
+    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message))
+    else if (ws.readyState === 0 /* CONNECTING */ && !closed) beforeOpen.push(JSON.stringify(message))
+    else console.warn("[deepgram-speech] TTS message dropped — connection closed")
+  }
 
   ws.addEventListener("open", () => {
     console.log("[deepgram-speech] TTS connected, voice:", resolvedVoice)
+    for (const message of beforeOpen.splice(0)) ws.send(message)
   })
 
   ws.addEventListener("message", (event: any) => {
@@ -353,24 +375,11 @@ export function createDeepgramTTSConnection(
 
   return {
     speak(text: string): void {
-      if (ws.readyState !== WebSocket.OPEN) {
-        console.warn("[deepgram-speech] TTS speak dropped — connection not open")
-        return
-      }
-      const message = JSON.stringify({
-        type: "Speak",
-        text,
-        ...(resolvedVoice ? { voice: resolvedVoice } : {}),
-      })
-      ws.send(message)
+      sendMessage({ type: "Speak", text })
     },
 
     flush(): void {
-      if (ws.readyState !== WebSocket.OPEN) {
-        console.warn("[deepgram-speech] TTS flush dropped — connection not open")
-        return
-      }
-      ws.send(JSON.stringify({ type: "Flush" }))
+      sendMessage({ type: "Flush" })
     },
 
     close(): void {

@@ -21,11 +21,13 @@ let mapping: typeof import("./available-models")
 let rejections: typeof import("./key-rejections")
 
 const realFetch = globalThis.fetch
-let requests: Array<{ url: string; model: string; auth: string | null }> = []
+let requests: Array<{ url: string; model: string; auth: string | null; tools: boolean }> = []
 /** model id → what the stubbed provider answers; default is a 200. */
 let answers = new Map<string, { status: number; message: string }>()
 /** model id → the text it replies with on a 200 (default "OK"). */
 let replies = new Map<string, string>()
+/** model id → the tools-required error it answers a tool-less request with; a retried request gets a tool call. */
+let toolCallers = new Map<string, string>()
 
 before(async () => {
   tester = await import("./tester")
@@ -35,9 +37,21 @@ before(async () => {
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {}
     const auth = new Headers(init?.headers).get("authorization")
-    requests.push({ url: String(input), model: body.model, auth })
+    requests.push({ url: String(input), model: body.model, auth, tools: Array.isArray(body.tools) })
     const answer = answers.get(body.model)
     if (answer) return Response.json({ error: { message: answer.message } }, { status: answer.status })
+    const toolCall = toolCallers.get(body.model)
+    if (toolCall && !Array.isArray(body.tools)) return Response.json({ error: { message: toolCall } }, { status: 400 })
+    if (toolCall) {
+      return Response.json({
+        choices: [
+          {
+            message: { content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "acknowledge", arguments: "{}" } }] },
+            finish_reason: "tool_calls",
+          },
+        ],
+      })
+    }
     return Response.json({ choices: [{ message: { content: replies.get(body.model) ?? "OK" }, finish_reason: "stop" }] })
   }) as typeof fetch
 })
@@ -50,6 +64,7 @@ beforeEach(() => {
   requests = []
   answers = new Map()
   replies = new Map()
+  toolCallers = new Map()
   for (const { providerId } of rejections.keyRejections.list()) rejections.keyRejections.clear(providerId)
 })
 
@@ -79,7 +94,9 @@ describe("classifyError: model unavailable and key variants", () => {
   it("recognises a rejected key and an exhausted free allowance", () => {
     assert.equal(classify("Invalid credential").status, "unknown")
     assert.match(classify("Invalid credential").details, /^Authentication error/)
-    assert.equal(classify("Free usage limit reached. Free models work in OpenCode").status, "insufficient_funds")
+    const free = classify("Free usage limit reached. Free models work in OpenCode")
+    assert.equal(free.status, "insufficient_funds")
+    assert.match(free.details, /^Usage limit reached \(OpenCode free tier\): /)
   })
 
   it("isKeyRejection separates a wrong key from a missing key or a model-level 403", () => {
@@ -245,6 +262,44 @@ describe("available-only mapping", () => {
     assert.equal(built.providers[0].counts.notVerified, 1)
     assert.equal(built.generatedAt, 5)
   })
+
+  it("keeps timeout and network-delay probes in the available map", () => {
+    const built = mapping.buildAvailableModelsMapping({
+      results: [
+        {
+          providerId: "ollama",
+          providerName: "Ollama",
+          models: [
+            { id: "warm", name: "warm", status: "available" },
+            {
+              id: "cold",
+              name: "cold",
+              status: "unknown",
+              errorDetails: "Timeout: The operation was aborted.",
+            },
+            {
+              id: "net",
+              name: "net",
+              status: "unknown",
+              errorDetails: "Network error: fetch failed",
+            },
+            {
+              id: "empty",
+              name: "empty",
+              status: "unknown",
+              errorDetails: "Not verified: the model returned an empty reply",
+            },
+          ],
+        },
+      ],
+      removed: [],
+      keyRejections: [],
+      now: 9,
+    })
+    assert.deepEqual(built.map, { ollama: ["cold", "net", "warm"] })
+    assert.equal(built.providers[0].counts.available, 3)
+    assert.equal(built.providers[0].counts.notVerified, 1)
+  })
 })
 
 describe("acknowledgment of the test prompt", () => {
@@ -296,5 +351,87 @@ describe("acknowledgment of the test prompt", () => {
     replies.set("v-1", "no idea")
     service.applyModelTestResults([await test("v-1")])
     assert.equal(cached().verifiedAt, undefined)
+  })
+
+  it("a later timeout keeps a previously verified model available", async () => {
+    service.clearSyncCache()
+    const live = { data: ["v-slow"].map((id) => ({ id, name: id, type: "chat", recommended_api: "chat-completions", limit: { context: 1000, output: 100 } })) }
+    const f = globalThis.fetch
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) =>
+      String(input).endsWith("/models") ? Response.json(live) : f(input as RequestInfo, init)) as typeof fetch
+    try {
+      await service.syncProviderModels("opencode-go", [])
+    } finally {
+      globalThis.fetch = f
+    }
+    const cached = () => service.getCachedModelMap().get("opencode-go/v-slow")!
+    service.applyModelTestResults([await test("v-slow")])
+    const verifiedAt = cached().verifiedAt
+    assert.ok(verifiedAt)
+
+    service.applyModelTestResults([{
+      providerId: "opencode-go",
+      modelId: "v-slow",
+      status: "unknown",
+      errorDetails: "Timeout: The operation was aborted.",
+      testedAt: Date.now(),
+    }])
+    assert.equal(cached().status, "available")
+    assert.equal(cached().verifiedAt, verifiedAt)
+    assert.equal(cached().errorDetails, undefined)
+  })
+})
+
+describe("tool-call-only models", () => {
+  const test = (modelId: string) => tester.testModel({ providerId: "openai", modelId, apiKey: "k", timeoutMs: 2000 })
+  const TOOLS_REQUIRED = "The toolcall model requires a non-empty 'tools' array; it can only respond with a tool choice"
+
+  it("retries once with a tools array and verifies the tool-call reply", async () => {
+    toolCallers.set("scaledown/toolcall:free", TOOLS_REQUIRED)
+    const result = await test("scaledown/toolcall:free")
+    assert.equal(requests.length, 2, "the plain request is retried once with tools")
+    assert.equal(requests[0].tools, false)
+    assert.equal(requests[1].tools, true)
+    assert.equal(result.status, "available")
+    assert.equal(result.acknowledged, true)
+  })
+
+  it("does not retry models that answer the plain prompt", async () => {
+    const result = await test("plain-model")
+    assert.equal(requests.length, 1)
+    assert.equal(result.status, "available")
+  })
+
+  it("classifies the retry's own error when tools do not help", async () => {
+    const f = globalThis.fetch
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      if (!Array.isArray(body.tools)) return Response.json({ error: { message: TOOLS_REQUIRED } }, { status: 400 })
+      return Response.json({ error: { message: "HTTP 404: Not Found" } }, { status: 404 })
+    }) as typeof fetch
+    try {
+      const result = await test("toolcall-gone")
+      assert.equal(result.status, "error")
+      assert.match(result.errorDetails ?? "", /^Model not found/)
+      assert.equal(result.unsupported, true)
+    } finally {
+      globalThis.fetch = f
+    }
+  })
+})
+
+describe("version-group aliases with no endpoints", () => {
+  const MESSAGE = "No endpoints available for any model in version group for ~latest alias"
+
+  it("flags them as errors but keeps them in the list", () => {
+    const result = tester.classifyError(new Error(MESSAGE))
+    assert.equal(result.status, "error")
+    assert.match(result.details, /^Model unavailable: no live endpoints/)
+    assert.equal(result.unsupported, undefined, "possibly transient: never auto-removed")
+  })
+
+  it("explains the class in the recommendations", () => {
+    const result = tester.classifyError(new Error(MESSAGE))
+    assert.match(tester.buildRecommendations("openrouter", result.status, result.details).join(" "), /no live endpoints/)
   })
 })

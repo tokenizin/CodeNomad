@@ -31,7 +31,10 @@ import {
 } from "../stores/conversation-speech"
 import { useVoiceConversation } from "./voice-conversation/useVoiceConversation"
 import { VoiceConversationButton } from "./voice-conversation/VoiceConversationButton"
+import { VoiceRecordings } from "./voice-conversation/VoiceRecordings"
 import { voiceConversationStore } from "./voice-conversation/store"
+import { openChannelMonitorTab } from "../stores/channel-monitor"
+import { selectMonitorTab } from "../stores/app-tabs"
 import ChoiceBar from "./choice-bar"
 import PromptRecommendationBar from "./prompt-input/prompt-recommendation-bar"
 import { sseManager } from "../lib/sse-manager"
@@ -969,6 +972,7 @@ export default function PromptInput(props: PromptInputProps) {
   const voiceConversation = useVoiceConversation({
     instanceId: props.instanceId,
     sessionId: props.sessionId,
+    voice: () => preferences().conversationVoice,
     onTranscript: (entry) => {
       if ((preferences().showPromptVoiceInput ?? true) && entry.text.trim()) {
         void props.onSend(entry.text, [])
@@ -1296,8 +1300,13 @@ export default function PromptInput(props: PromptInputProps) {
                   onPause={voiceConversation.pauseConversation}
                   onResume={voiceConversation.resumeConversation}
                   onStop={() => void voiceConversation.stopConversation()}
+                  onOpenMonitor={() => {
+                    openChannelMonitorTab()
+                    selectMonitorTab()
+                  }}
                   disabled={Boolean(props.disabled)}
                 />
+                <VoiceRecordings sessionId={props.sessionId} />
               </Show>
               <input
                 ref={fileInputRef}

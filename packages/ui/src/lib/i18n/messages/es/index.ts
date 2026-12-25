@@ -15,6 +15,7 @@ import { sessionMessages } from "./session"
 import { settingsMessages } from "./settings"
 import { timeMessages } from "./time"
 import { toolCallMessages } from "./toolCall"
+import { voiceRecordingsMessages } from "./voiceRecordings"
 import { mergeMessageParts } from "../merge"
 
 export const esMessages = mergeMessageParts(
@@ -35,4 +36,5 @@ export const esMessages = mergeMessageParts(
   modelSyncBulkMessages,
   remoteAccessMessages,
   commandMessages,
+  voiceRecordingsMessages,
 )

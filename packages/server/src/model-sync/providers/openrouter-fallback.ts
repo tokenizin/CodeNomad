@@ -14,7 +14,7 @@ export interface OpenRouterFallbackModelConfig {
 export const OPENROUTER_FALLBACK_MODELS: OpenRouterFallbackModelConfig[] = [
   {
     id: "auto",
-    name: "GLM-5.3-Flash (NIM) with automatic Qwen 3.6 / Zen fallback",
+    name: "GLM-5.3-Flash (NIM) with automatic Qwen 3.6 / OpenCode fallback",
     contextLength: 262_144,
     maxOutputTokens: 32_768,
     inputCostPerToken: 0,

@@ -19,6 +19,7 @@
 
 import type { AvailabilityReason, ModelAvailability, ModelStatus } from '../../types/session'
 import { availabilityFromLegacy, blocking } from './availability'
+import { isSlowOrTransientProbeFailure } from './inconclusive-probe'
 
 export type Translate = (key: string, params?: Record<string, unknown>) => string
 
@@ -31,6 +32,9 @@ export interface PickerModelLike {
   errorDetails?: string
   availability?: ModelAvailability
   verifiedAt?: number
+  installedLocally?: boolean
+  /** SCR-2026-12-08-002: the user soft-disabled this model (reversible, persisted server-side). */
+  deactivated?: boolean
   limit?: { context?: number }
   providerName?: string
 }
@@ -59,13 +63,41 @@ export function isUnavailableForPicker(model: PickerModelLike, checkedAt = 0): b
 }
 
 /**
+ * The deactivation gate (SCR-2026-12-08-002, D-3): a model the user quieted
+ * is absent from the picker regardless of its availability — an
+ * available-but-deactivated model stays hidden (MS-AC-13). Independent of
+ * the availability gate above and of the removed-models filter, which the
+ * provider fetch applies upstream (`session-api.ts` / `fetchProviders`);
+ * a model is offered only when NOT removed AND NOT deactivated AND it
+ * passes availability. Setting this flag requires no rebuild of the cache:
+ * the server persists the set and the picker refetches on toggle.
+ */
+export function isDeactivatedForPicker(model: Pick<PickerModelLike, 'deactivated'>): boolean {
+  return model.deactivated === true
+}
+
+/** The server's marker for an embedding model, which cannot answer a chat prompt. */
+const EMBEDDING_ONLY = /embedding model/i
+
+/**
  * The picker offers a model only after a model test got a reply that
  * acknowledged the test prompt (`verifiedAt`, set by the server). Untested,
  * unverifiable and failed models are left out: a model that merely exists in a
  * provider list proves nothing about whether it answers.
+ *
+ * Exceptions:
+ *  - A model the local Ollama server reports as installed (`installedLocally`)
+ *    is offered without a test. It costs nothing to call, so a missing or failed
+ *    test must not hide it. Embedding models stay out, since they cannot chat.
+ *  - A timeout, network error or rate limit alone must not hide a model: local
+ *    warm-up and transient delays are not evidence it cannot answer.
  */
-export function isVerifiedForPicker(model: Pick<PickerModelLike, 'status' | 'verifiedAt'>): boolean {
-  return model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0
+export function isVerifiedForPicker(
+  model: Pick<PickerModelLike, 'status' | 'verifiedAt' | 'installedLocally' | 'errorDetails'>,
+): boolean {
+  if (model.installedLocally) return !EMBEDDING_ONLY.test(model.errorDetails ?? '')
+  if (model.status === 'available' && typeof model.verifiedAt === 'number' && model.verifiedAt > 0) return true
+  return model.status === 'unknown' && isSlowOrTransientProbeFailure(model.errorDetails)
 }
 
 /**

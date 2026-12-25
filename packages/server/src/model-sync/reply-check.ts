@@ -33,14 +33,26 @@ function textOf(value: unknown): string {
 }
 
 /** The assistant text and finish reason from a successful response body. */
-export function extractReply(format: ReplyFormat, body: unknown): { text: string; finish?: string } {
+export interface ReplyText {
+  text: string
+  finish?: string
+  /** The model produced reasoning but no answer text (it was working, the budget ran out). */
+  thoughtOnly?: boolean
+  /** The model answered with a tool call instead of text (tool-call-only models). */
+  toolCall?: boolean
+}
+
+export function extractReply(format: ReplyFormat, body: unknown): ReplyText {
   const b = record(body)
   switch (format) {
     case "chat-completions": {
       const choice = record(Array.isArray(b.choices) ? b.choices[0] : undefined)
+      const message = record(choice.message)
       return {
-        text: textOf(record(choice.message).content),
+        text: textOf(message.content),
         finish: typeof choice.finish_reason === "string" ? choice.finish_reason : undefined,
+        // Tool-call-only models answer with a tool call instead of text.
+        toolCall: Array.isArray(message.tool_calls) && message.tool_calls.length > 0,
       }
     }
     case "messages": {
@@ -67,16 +79,27 @@ export function extractReply(format: ReplyFormat, body: unknown): { text: string
         finish: typeof candidate.finishReason === "string" ? candidate.finishReason : undefined,
       }
     }
-    case "ollama":
-      return { text: typeof b.response === "string" ? b.response : "", finish: typeof b.done_reason === "string" ? b.done_reason : undefined }
+    case "ollama": {
+      const text = typeof b.response === "string" ? b.response : ""
+      return {
+        text,
+        finish: typeof b.done_reason === "string" ? b.done_reason : undefined,
+        // Ollama reports reasoning separately; a reasoning-only reply still proves the model ran.
+        thoughtOnly: !text.trim() && typeof b.thinking === "string" && b.thinking.trim().length > 0,
+      }
+    }
   }
 }
 
 /** "OK", "Ok.", "OK!", "Okay" ... anywhere in the reply, as a word of its own. */
 const ACKNOWLEDGES = /\bok(ay)?\b/i
 
-export function judgeAcknowledgment(reply: { text: string; finish?: string }): AckVerdict {
+export function judgeAcknowledgment(reply: ReplyText): AckVerdict {
   const text = reply.text.trim()
+  if (!text && reply.thoughtOnly) return { kind: "acknowledged", reply: "(reasoning only)" }
+  // A tool-call-only model answers the prompt with a tool call; the call is
+  // the acknowledgment (the tester's tool is the only one it can call).
+  if (!text && reply.toolCall) return { kind: "acknowledged", reply: "(tool call)" }
   if (!text) return { kind: "empty", finish: reply.finish }
   return ACKNOWLEDGES.test(text) ? { kind: "acknowledged", reply: text } : { kind: "wrong", reply: text }
 }

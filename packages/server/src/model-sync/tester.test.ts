@@ -113,6 +113,14 @@ describe("buildRecommendations", () => {
     assert.ok(recs.some((r) => r.includes("https://console.anthropic.com/settings/keys")))
   })
 
+  it("explains OpenCode free-tier limit separately from Console credits", () => {
+    const msg =
+      "Usage limit reached (OpenCode free tier): Free usage limit reached. subscribe to OpenCode Go"
+    const recs = tester.buildRecommendations("opencode", "insufficient_funds", msg)
+    assert.ok(recs.some((r) => r.includes("separate allowance")))
+    assert.ok(!recs.some((r) => r === "The provider account has no usable credits or quota. Top up or switch to a key with access to this model."))
+  })
+
   it("gives batch-only/BYOK/privacy/not-found results a removal explanation", () => {
     assert.ok(
       tester.buildRecommendations("openrouter", "error", "Batch-only model, not usable for chat: x").some((r) => r.toLowerCase().includes("batch")),
@@ -176,6 +184,33 @@ describe("classifyError: period limits and desktop-only models", () => {
     assert.doesNotMatch(tester.classifyError(new Error("quota exceeded")).details, /^Usage limit/)
     assert.match(tester.classifyError(new Error("HTTP 429: Too Many Requests")).details, /^Rate limited/)
     assert.match(tester.classifyError(new Error("model_not_found")).details, /^Model not found/)
+  })
+
+  it("treats provider-side high demand as unverified, not a model error", () => {
+    const result = tester.classifyError(
+      new Error("This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."),
+    )
+    assert.equal(result.status, "unknown")
+    assert.match(result.details, /^Server error/)
+    assert.equal(result.unsupported, undefined)
+  })
+
+  it("treats a downed upstream endpoint as unverified, not a model error", () => {
+    // OpenCode answered "Upstream request failed: Endpoint is unavailable." for
+    // a live model. That is a transient server condition: the model stays in the
+    // list and is never auto-removed just because one endpoint is down.
+    for (const message of [
+      "Upstream request failed: Endpoint is unavailable.",
+      "Endpoint is unavailable.",
+    ]) {
+      const result = tester.classifyError(new Error(message))
+      assert.equal(result.status, "unknown")
+      assert.match(result.details, /^Server error: /)
+      assert.equal(result.unsupported, undefined)
+    }
+    // The version-group "no endpoints" answer is still a model-level error.
+    const group = tester.classifyError(new Error("No endpoints available for version group ~latest"))
+    assert.equal(group.status, "error")
   })
 
   it("buildRecommendations explains both new classes", () => {

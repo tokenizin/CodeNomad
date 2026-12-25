@@ -29,6 +29,13 @@ import {
   type PickOneParams,
   type ConfirmParams,
 } from "./interactive-tools"
+import {
+  deepResearchCriteria,
+  resolveTaskRouting,
+  TASK_TRACK_DESCRIPTION,
+  TASK_TRACKS,
+  type TaskTrack,
+} from "../../../server/routes/nomadworks-task-tracks"
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -36,7 +43,7 @@ export interface CreateTaskParams {
   title: string
   description?: string
   complexity?: "tiny" | "standard" | "complex"
-  track?: "implementation" | "investigation" | "spec"
+  track?: TaskTrack
   slice?: string
   assignee?: string
   priority?: number
@@ -85,7 +92,7 @@ export function findRepoRoot(startDir: string): string {
   return startDir
 }
 
-/** Generate a task ID from title */
+/** Generate a task ID from title. The random suffix keeps same-titled tasks of one day apart. */
 function generateTaskId(title: string): string {
   const date = new Date().toISOString().split("T")[0] // YYYY-MM-DD
   const slug = title
@@ -93,7 +100,7 @@ function generateTaskId(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 40)
-  return `TASK-${date}-voice-${slug}`
+  return `TASK-${date}-voice-${slug}-${randomUUID().slice(0, 8)}`
 }
 
 /** Generate task file frontmatter */
@@ -128,8 +135,14 @@ export async function createTask(
   repoRoot: string,
 ): Promise<CreateTaskResult> {
   const taskId = generateTaskId(params.title)
-  const frontmatter = generateTaskFrontmatter(params, taskId)
+  const routing = resolveTaskRouting({ track: params.track, agentType: params.assignee })
+  // Other tracks stay unassigned until someone picks them; research has exactly one owner.
+  const assignee = params.assignee || (routing.track === "deep_research" ? routing.agentType : undefined)
+  const frontmatter = generateTaskFrontmatter({ ...params, track: routing.track, assignee }, taskId)
   const filePath = join(repoRoot, "tasks", "todo", `${taskId}.md`)
+  const criteria = routing.track === "deep_research"
+    ? deepResearchCriteria(taskId)
+    : ["Implementation complete", "Tests passing", "Documentation updated"]
 
   const content = `${frontmatter}
 
@@ -139,19 +152,18 @@ ${params.description || `${params.title} — voice-created task`}
 
 ## Acceptance Criteria
 
-- [ ] Implementation complete
-- [ ] Tests passing
-- [ ] Documentation updated
+${criteria.map((criterion) => `- [ ] ${criterion}`).join("\n")}
 `
 
   await mkdir(dirname(filePath), { recursive: true })
-  await writeFile(filePath, content, "utf-8")
+  // "wx": never overwrite another task
+  await writeFile(filePath, content, { encoding: "utf-8", flag: "wx" })
 
   return {
     taskId,
     title: params.title,
     complexity: params.complexity || "standard",
-    track: params.track || "implementation",
+    track: routing.track,
     slice: params.slice || "core",
     status: "created",
     filePath: `tasks/todo/${taskId}.md`,
@@ -322,6 +334,7 @@ const AGENT_REGISTRY: AgentRegistryEntry[] = [
   { name: "qa_engineer", aliases: ["qa", "tester"], role: "Testing, verification", isPrimary: false },
   { name: "ui_ux_designer", aliases: ["designer", "ui", "ux"], role: "UI/UX design", isPrimary: false },
   { name: "mui_engineer", aliases: ["mui", "material"], role: "MUI components", isPrimary: false },
+  { name: "deep_research", aliases: ["researcher", "research"], role: "Multi-source cited research", isPrimary: false },
   { name: "workflow_runner", aliases: ["runner", "executor"], role: "Workflow execution", isPrimary: false },
   { name: "solidity-architect", aliases: ["solidity", "evm", "contracts"], role: "Smart contracts", isPrimary: true, canDelegateTo: ["contract_security_auditor", "evm_optimization_engineer", "upgrade_specialist"] },
   { name: "contract_security_auditor", aliases: ["auditor"], role: "Security audit", isPrimary: false },
@@ -385,7 +398,6 @@ export async function delegateToAgent(
   }
 
   // 3. Create task file
-  const taskId = generateTaskId(params.prompt)
   const taskResult = await createTask(
     {
       title: params.prompt.slice(0, 120),
@@ -393,7 +405,6 @@ export async function delegateToAgent(
         ? `Context: ${params.context}\n\nTask: ${params.prompt}`
         : params.prompt,
       complexity: params.complexity || "standard",
-      track: "implementation",
       slice: "core",
       assignee: agent.name,
     },
@@ -401,10 +412,11 @@ export async function delegateToAgent(
   )
 
   // 4. Track delegation
+  const { taskId } = taskResult
   activeDelegations.set(taskId, {
     agentRole: agent.name,
     startedAt: Date.now(),
-    taskId: taskResult.taskId,
+    taskId,
   })
 
   // 5. Auto-cleanup after 5 minutes (safety net)
@@ -629,8 +641,8 @@ export const voiceOrchestratorToolDefinitions = [
         },
         track: {
           type: "string",
-          enum: ["implementation", "investigation", "spec"],
-          description: "Work track: implementation (code/tests), investigation (research/debug), spec (requirements)",
+          enum: [...TASK_TRACKS],
+          description: TASK_TRACK_DESCRIPTION,
         },
         slice: {
           type: "string",

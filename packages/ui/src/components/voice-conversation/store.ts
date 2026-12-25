@@ -17,7 +17,7 @@ const [audioLevel, setAudioLevel] = createSignal(0)
 // ── Actions ──
 
 function addRecording(recording: SessionRecording) {
-  setRecordings((prev) => [...prev, recording])
+  setRecordings((prev) => [recording, ...prev.filter((other) => other.id !== recording.id)])
 }
 
 function resetState() {

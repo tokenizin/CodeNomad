@@ -4,7 +4,7 @@ import { fetchOpenCodeLiveModels, transformOpenCodeLiveModels } from "./opencode
 /**
  * OpenCode Go — the flat-rate OpenCode subscription endpoint.
  *
- * The model list comes from the live `GET https://opencode.ai/zen/go/v1/models`
+ * The model list comes from the live `GET https://opencode.ai/inference/go/openai/v1/models`
  * (see `opencode-live.ts`): it is the only source that matches what Go serves
  * today, with real limits, pricing and — importantly — the API each model is
  * reachable on. The snapshot below is only the offline fallback, used until the
@@ -18,7 +18,7 @@ import { fetchOpenCodeLiveModels, transformOpenCodeLiveModels } from "./opencode
 /** Same shape as a live entry; the Go-specific name is kept for existing importers. */
 export type OpenCodeGoModelConfig = OpenCodeLiveModel
 
-export const OPENCODE_GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
+export const OPENCODE_GO_MODELS_URL = "https://opencode.ai/inference/go/openai/v1/models"
 
 // Snapshot of the live chat models, taken 2026-12-07. Columns: id, name, api
 // format, context, input limit, max output, USD/1M input, USD/1M output, and

@@ -17,7 +17,7 @@
  *   AC-S2-14: Session cleanup works correctly
  */
 
-import { describe, test, expect, mock, beforeEach, afterEach } from "bun:test"
+import { describe, test, expect, jest, mock, beforeEach, afterEach } from "bun:test"
 
 // ── Mock WebSocket ──────────────────────────────────────────
 
@@ -87,6 +87,8 @@ mock.module("../src/plugins/tokidapp/concierge/codebase-tools", () => ({
   runTypeCheck: mock(async () => "types ok"),
   gitBranchAction: mock(async () => "branch switched"),
   queryKnowledgeBase: mock(async () => "knowledge results"),
+  queryChatKnowledgeBase: mock(async () => "chat knowledge results"),
+  buildVaultSessionContext: mock(async () => ""),
   getArchitectureDigest: mock(async () => "digest"),
   getSepoliaDeployments: mock(async () => "deployments"),
   visionAnalyze: mock(async () => "vision ok"),
@@ -131,6 +133,8 @@ mock.module("../src/plugins/tokidapp/orchestrator/dag-engine", () => ({
 
 mock.module("../src/plugins/tokidapp/orchestrator/starguard-client", () => ({
   apiPost: mock(async () => ({ ok: true, json: async () => ({ id: "orch-1" }) })),
+  apiPut: mock(async () => ({ ok: true, json: async () => ({}) })),
+  apiGet: mock(async () => ({ ok: true, json: async () => ({}) })),
 }))
 
 mock.module("../../../server/routes/nomadworks-bridge", () => ({
@@ -146,25 +150,39 @@ mock.module("../../../server/ws-socket-registry", () => ({
   getUserIdFromSessionId: mock((sessionId: string) => sessionId.replace("voice_", "")),
 }))
 
+const savedMessages: Array<{ role: string; content: string }> = []
+const actualQueries = await import("../src/lib/tokidapp-queries")
+mock.module("../src/lib/tokidapp-queries", () => ({
+  ...actualQueries,
+  findMessagesBySession: mock(async () => []),
+  createMessage: mock(async (m: { role: string; content: string }) => { savedMessages.push(m) }),
+}))
+
 // ── Import after mock.module ─────────────────────────────────
 
-import {
-  createDeepgramSession,
-  getDeepgramSession,
-  endDeepgramSession,
-  hasActiveDeepgramSession,
-  getActiveDeepgramSessionCount,
-  type DeepgramSession,
-} from "../src/plugins/tokidapp/concierge/deepgram-realtime"
+import type { DeepgramSession } from "../src/plugins/tokidapp/concierge/deepgram-realtime"
 
 process.env.DEEPGRAM_API_KEY = "test-api-key-12345"
 process.env.DEEPGRAM_ENABLED = "true"
 process.env.DEEPGRAM_LIVE_STT_MODEL = "nova-3"
 process.env.DEEPGRAM_TTS_VOICE = "aura-asteria-en"
+process.env.OPENAI_API_KEY = "sk-test"
+process.env.OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+process.env.OLLAMA_PRIMARY_MODEL = "llama3.1:8b"
+process.env.OLLAMA_FALLBACK_MODEL = "qwen3:8b"
+
+// Dynamic: a static import is hoisted above the env assignments, which the modules read at load.
+const {
+  createDeepgramSession,
+  getDeepgramSession,
+  endDeepgramSession,
+  hasActiveDeepgramSession,
+  getActiveDeepgramSessionCount,
+} = await import("../src/plugins/tokidapp/concierge/deepgram-realtime")
 
 // ── Helper ──────────────────────────────────────────────────
 
-function createTestSession(overrides?: Partial<Parameters<typeof createDeepgramSession>[0]>) {
+async function createTestSession(overrides?: Partial<Parameters<typeof createDeepgramSession>[0]>) {
   const audioDeltas: string[] = []
   const textDeltas: string[] = []
   const errors: string[] = []
@@ -172,7 +190,7 @@ function createTestSession(overrides?: Partial<Parameters<typeof createDeepgramS
   const userTranscripts: string[] = []
   let responseDones = 0
 
-  const session = createDeepgramSession({
+  const session = await createDeepgramSession({
     sessionId: `voice_test_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     onAudioDelta: (b64) => audioDeltas.push(b64),
     onTextDelta: (text) => textDeltas.push(text),
@@ -186,16 +204,33 @@ function createTestSession(overrides?: Partial<Parameters<typeof createDeepgramS
   return { session, audioDeltas, textDeltas, errors, readyFired, userTranscripts, responseDones }
 }
 
+/** The user says `transcript`, then stays quiet for the 4s after which the session answers. */
+function sayThenPause(transcript: string) {
+  const sttWs = MockWebSocket.instances.find(u => u.url.includes("/v1/listen"))!
+  sttWs.simulateOpen()
+  jest.useFakeTimers()
+  try {
+    sttWs.simulateMessage(JSON.stringify({
+      type: "Results",
+      channel: { alternatives: [{ transcript }] },
+      is_final: true,
+    }))
+    jest.advanceTimersByTime(4000)
+  } finally {
+    jest.useRealTimers()
+  }
+}
+
 // ── Tests ─────────────────────────────────────────────────────
 
 describe("deepgram-realtime: session creation (AC-S2-1, AC-S2-2)", () => {
-  let result: ReturnType<typeof createTestSession>
+  let result: Awaited<ReturnType<typeof createTestSession>>
 
   beforeEach(() => { MockWebSocket.reset() })
   afterEach(() => { if (result?.session) endDeepgramSession(result.session.sessionId) })
 
-  test("createDeepgramSession returns a valid session object", () => {
-    result = createTestSession()
+  test("createDeepgramSession returns a valid session object", async () => {
+    result = await createTestSession()
     expect(result.session).toBeDefined()
     expect(result.session.sessionId).toContain("voice_test_")
     expect(result.session.connected).toBe(true)
@@ -205,8 +240,8 @@ describe("deepgram-realtime: session creation (AC-S2-1, AC-S2-2)", () => {
     expect(Array.isArray(result.session.conversation)).toBe(true)
   })
 
-  test("session has correct initial state", () => {
-    result = createTestSession()
+  test("session has correct initial state", async () => {
+    result = await createTestSession()
     expect(result.session.responseInProgress).toBe(false)
     expect(result.session.pendingTextInjections).toEqual([])
     expect(result.session.llmCallCount).toBe(0)
@@ -214,28 +249,38 @@ describe("deepgram-realtime: session creation (AC-S2-1, AC-S2-2)", () => {
     // Transcript starts empty before greeting — greeting is added asynchronously
   })
 
-  test("session initializes STT and TTS WebSocket connections (AC-S2-2)", () => {
-    result = createTestSession()
+  test("session initializes STT and TTS WebSocket connections (AC-S2-2)", async () => {
+    result = await createTestSession()
     expect(MockWebSocket.instances.length).toBeGreaterThanOrEqual(2)
     expect(MockWebSocket.instances[0].url).toContain("/v1/listen")
     expect(MockWebSocket.instances[1].url).toContain("/v1/speak")
   })
 
-  test("session plays greeting on creation", () => {
-    result = createTestSession()
-    expect(result.textDeltas.length).toBeGreaterThanOrEqual(1)
-    expect(result.textDeltas[0]).toContain("Star World Assistant")
+  test("session plays greeting on creation", async () => {
+    result = await createTestSession()
+    const greeting = "Hey there. I'm Star World Assistant. What can I do for you?"
+    expect(result.textDeltas).toEqual([greeting])
+
+    // The voice connection opens only after the greeting was sent to it
+    const ttsWs = MockWebSocket.instances.find((ws) => ws.url.includes("/v1/speak"))!
+    ttsWs.simulateOpen()
+    expect(ttsWs.sentMessages.map((m) => JSON.parse(m))).toMatchObject([{ type: "Speak", text: greeting }, { type: "Flush" }])
   })
 
-  test("session is registered in global sessions map", () => {
-    result = createTestSession()
+  test("the greeting is the same with project context loaded", async () => {
+    result = await createTestSession({ enrichedInstructions: "context ".repeat(50) })
+    expect(result.textDeltas.join()).not.toMatch(/Greet the user|You are/)
+  })
+
+  test("session is registered in global sessions map", async () => {
+    result = await createTestSession()
     const retrieved = getDeepgramSession(result.session.sessionId)
     expect(retrieved).toBeDefined()
     expect(retrieved?.sessionId).toBe(result.session.sessionId)
   })
 
-  test("session has audioBuffer from shared module (AC-S2-11)", () => {
-    result = createTestSession()
+  test("session has audioBuffer from shared module (AC-S2-11)", async () => {
+    result = await createTestSession()
     expect(typeof result.session.audioBuffer.addChunk).toBe("function")
     expect(typeof result.session.audioBuffer.commit).toBe("function")
     expect(typeof result.session.audioBuffer.reset).toBe("function")
@@ -271,18 +316,12 @@ describe("deepgram-realtime: LLM fallback chain (AC-S2-3, AC-S2-4, AC-S2-12)", (
   })
 
   test("falls through Ollama primary -> fast -> cloud when local models timeout", async () => {
-    const session = createDeepgramSession({
+    const session = await createDeepgramSession({
       sessionId: "voice_fallback_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
 
-    const sttWs = MockWebSocket.instances.find(u => u.url.includes("/v1/listen"))!
-    sttWs.simulateOpen()
-    sttWs.simulateMessage(JSON.stringify({
-      type: "Results",
-      channel: { alternatives: [{ transcript: "what time is it?" }] },
-      is_final: true,
-    }))
+    sayThenPause("what time is it?")
 
     await new Promise(r => setTimeout(r, 500))
 
@@ -303,19 +342,13 @@ describe("deepgram-realtime: LLM fallback chain (AC-S2-3, AC-S2-4, AC-S2-12)", (
     })
 
     const errors: string[] = []
-    const session = createDeepgramSession({
+    const session = await createDeepgramSession({
       sessionId: "voice_all_fail_test",
       onAudioDelta: () => {}, onTextDelta: () => {},
       onError: (err) => errors.push(err),
     })
 
-    const sttWs = MockWebSocket.instances.find(u => u.url.includes("/v1/listen"))!
-    sttWs.simulateOpen()
-    sttWs.simulateMessage(JSON.stringify({
-      type: "Results",
-      channel: { alternatives: [{ transcript: "test" }] },
-      is_final: true,
-    }))
+    sayThenPause("test")
 
     await new Promise(r => setTimeout(r, 500))
     expect(session.connected).toBe(true)
@@ -350,18 +383,12 @@ describe("deepgram-realtime: tool execution (AC-S2-5)", () => {
 
   test("LLM tool calls are executed and results fed back to context", async () => {
     const textDeltas: string[] = []
-    const session = createDeepgramSession({
+    const session = await createDeepgramSession({
       sessionId: "voice_tool_test",
       onAudioDelta: () => {}, onTextDelta: (t) => textDeltas.push(t), onError: () => {},
     })
 
-    const sttWs = MockWebSocket.instances.find(u => u.url.includes("/v1/listen"))!
-    sttWs.simulateOpen()
-    sttWs.simulateMessage(JSON.stringify({
-      type: "Results",
-      channel: { alternatives: [{ transcript: "show me git status" }] },
-      is_final: true,
-    }))
+    sayThenPause("show me git status")
 
     await new Promise(r => setTimeout(r, 600))
     expect(session.llmCallCount).toBeGreaterThanOrEqual(2)
@@ -385,7 +412,7 @@ describe("deepgram-realtime: voice-chat union (AC-S2-9)", () => {
   })
 
   test("sendMessage injects text into conversation and triggers LLM", async () => {
-    const session = createDeepgramSession({
+    const session = await createDeepgramSession({
       sessionId: "voice_union_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     }) as DeepgramSession & { sendMessage: (text: string) => void }
@@ -398,8 +425,8 @@ describe("deepgram-realtime: voice-chat union (AC-S2-9)", () => {
     endDeepgramSession("voice_union_test")
   })
 
-  test("injectText queues text without triggering LLM immediately", () => {
-    const session = createDeepgramSession({
+  test("injectText queues text without triggering LLM immediately", async () => {
+    const session = await createDeepgramSession({
       sessionId: "voice_inject_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     }) as DeepgramSession & { injectText: (text: string) => void }
@@ -413,7 +440,7 @@ describe("deepgram-realtime: voice-chat union (AC-S2-9)", () => {
   })
 
   test("pending injections are consumed before LLM call", async () => {
-    const session = createDeepgramSession({
+    const session = await createDeepgramSession({
       sessionId: "voice_consume_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     }) as DeepgramSession & { injectText: (t: string) => void; sendMessage: (t: string) => void }
@@ -424,6 +451,72 @@ describe("deepgram-realtime: voice-chat union (AC-S2-9)", () => {
 
     expect(session.pendingTextInjections).not.toContain("background context")
     endDeepgramSession("voice_consume_test")
+  })
+})
+
+describe("deepgram-realtime: speech is recorded once", () => {
+  const originalFetch = globalThis.fetch
+  let release: () => void = () => {}
+  let requests: any[] = []
+
+  beforeEach(() => {
+    MockWebSocket.reset()
+    savedMessages.length = 0
+    requests = []
+    globalThis.fetch = mock(async (_url: any, init?: any) => {
+      requests.push(JSON.parse(init.body))
+      await new Promise<void>((resolve) => { release = resolve })
+      return new Response(JSON.stringify({ choices: [{ message: { content: "ok", tool_calls: null } }] }), { status: 200 })
+    }) as any
+  })
+
+  afterEach(() => {
+    release()
+    globalThis.fetch = originalFetch
+  })
+
+  const userLines = (messages: Array<{ role: string; content: string }>) =>
+    messages.filter((m) => m.role === "user").map((m) => m.content)
+
+  test("across the client, transcript, LLM context and database", async () => {
+    const { session, userTranscripts } = await createTestSession({ chatSessionId: "chat_once" })
+    sayThenPause("what time is it?")
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(userTranscripts).toEqual(["what time is it?"])
+    expect(session.transcript.filter((l) => l.startsWith("[user]"))).toEqual(["[user] what time is it?"])
+    expect(userLines(savedMessages)).toEqual(["what time is it?"])
+    expect(requests).toHaveLength(1)
+    expect(userLines(requests[0].messages)).toEqual(["what time is it?"])
+    endDeepgramSession(session.sessionId)
+  })
+
+  test("when it arrives while a reply is being generated, and is answered next", async () => {
+    const { session } = await createTestSession()
+    sayThenPause("first question")
+    sayThenPause("second question")
+    expect(requests).toHaveLength(1)
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(requests).toHaveLength(2)
+    expect(userLines(requests[1].messages)).toEqual(["first question", "second question"])
+    expect(requests[1].messages.slice(-2).map((m: any) => m.content)).toEqual(["ok", "second question"])
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(requests).toHaveLength(2)
+    expect(session.responseInProgress).toBe(false)
+    endDeepgramSession(session.sessionId)
+  })
+
+  test("and is not answered once the session has ended", async () => {
+    const { session } = await createTestSession()
+    sayThenPause("first question")
+    sayThenPause("second question")
+    endDeepgramSession(session.sessionId)
+    release()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(requests).toHaveLength(1)
   })
 })
 
@@ -442,8 +535,8 @@ describe("deepgram-realtime: session cleanup (AC-S2-14)", () => {
     for (const ws of MockWebSocket.instances) ws.close()
   })
 
-  test("endDeepgramSession closes connections and removes from map", () => {
-    const session = createDeepgramSession({
+  test("endDeepgramSession closes connections and removes from map", async () => {
+    const session = await createDeepgramSession({
       sessionId: "voice_cleanup_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
@@ -457,8 +550,8 @@ describe("deepgram-realtime: session cleanup (AC-S2-14)", () => {
     expect(hasActiveDeepgramSession("voice_cleanup_test")).toBe(false)
   })
 
-  test("destroy method on session closes connections and cleans up", () => {
-    const session = createDeepgramSession({
+  test("destroy method on session closes connections and cleans up", async () => {
+    const session = await createDeepgramSession({
       sessionId: "voice_destroy_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
@@ -474,8 +567,8 @@ describe("deepgram-realtime: session cleanup (AC-S2-14)", () => {
     expect(getDeepgramSession("voice_destroy_test")).toBeUndefined()
   })
 
-  test("endDeepgramSession is safe to call twice (idempotent)", () => {
-    createDeepgramSession({
+  test("endDeepgramSession is safe to call twice (idempotent)", async () => {
+    await createDeepgramSession({
       sessionId: "voice_double_end_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
@@ -485,8 +578,8 @@ describe("deepgram-realtime: session cleanup (AC-S2-14)", () => {
     expect(getDeepgramSession("voice_double_end_test")).toBeUndefined()
   })
 
-  test("audioBuffer is reset on session end", () => {
-    const session = createDeepgramSession({
+  test("audioBuffer is reset on session end", async () => {
+    const session = await createDeepgramSession({
       sessionId: "voice_buf_reset_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
@@ -515,15 +608,15 @@ describe("deepgram-realtime: session count and active tracking", () => {
     for (const ws of MockWebSocket.instances) ws.close()
   })
 
-  test("getActiveDeepgramSessionCount tracks sessions", () => {
+  test("getActiveDeepgramSessionCount tracks sessions", async () => {
     const initial = getActiveDeepgramSessionCount()
 
-    createDeepgramSession({
+    await createDeepgramSession({
       sessionId: "voice_count_1",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
 
-    createDeepgramSession({
+    await createDeepgramSession({
       sessionId: "voice_count_2",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })
@@ -534,8 +627,8 @@ describe("deepgram-realtime: session count and active tracking", () => {
     endDeepgramSession("voice_count_2")
   })
 
-  test("hasActiveDeepgramSession returns false after end", () => {
-    createDeepgramSession({
+  test("hasActiveDeepgramSession returns false after end", async () => {
+    await createDeepgramSession({
       sessionId: "voice_active_test",
       onAudioDelta: () => {}, onTextDelta: () => {}, onError: () => {},
     })

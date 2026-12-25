@@ -1,0 +1,84 @@
+/* ── Recording indicator ── */
+
+.voice-recording-indicator {
+  @apply inline-flex items-center gap-1 text-xs;
+  color: var(--status-error);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.voice-recording-dot {
+  /* Round as the usual sign for recording */
+  @apply w-2 h-2 rounded-full;
+  background: currentColor;
+  animation: voice-recording-blink 1.6s ease-in-out infinite;
+}
+
+.voice-recording-indicator[data-paused="true"] {
+  color: var(--text-muted);
+}
+
+.voice-recording-indicator[data-paused="true"] .voice-recording-dot {
+  animation: none;
+}
+
+@keyframes voice-recording-blink {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-recording-dot {
+    animation: none;
+  }
+}
+
+/* ── Recordings of the session ── */
+
+.voice-recordings-trigger {
+  @apply w-7 h-7 flex items-center justify-center;
+  color: var(--text-muted);
+}
+
+.voice-recordings-trigger:hover,
+.voice-recordings-trigger[data-expanded] {
+  color: var(--accent-primary);
+}
+
+.voice-recordings-popover {
+  @apply flex flex-col gap-2 p-3;
+  z-index: 60;
+  width: min(22rem, calc(100vw - 1rem));
+  max-height: min(24rem, 60vh);
+  background: var(--surface-base);
+  border: 1px solid var(--border-base);
+  color: var(--text-primary);
+}
+
+.voice-recordings-title {
+  @apply text-sm font-semibold;
+}
+
+.voice-recordings-list {
+  @apply flex flex-col gap-1 overflow-y-auto;
+}
+
+.voice-recordings-play {
+  @apply w-full flex items-center gap-2 px-2 py-1.5 text-sm;
+  text-align: start;
+}
+
+.voice-recordings-play:hover {
+  background: var(--surface-hover);
+}
+
+.voice-recordings-length {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  margin-inline-start: auto;
+}
+
+.voice-recordings-audio {
+  @apply block w-full mt-1;
+}

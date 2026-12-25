@@ -107,16 +107,20 @@ if (!process.env.DEEPGRAM_TTS_VOICE) process.env.DEEPGRAM_TTS_VOICE = "aura-aste
 
 // ── Import after mock.module ─────────────────────────────────
 
-import {
+import type {
+  DeepgramSTTConnection,
+  DeepgramTTSConnection,
+  DeepgramVoiceId,
+} from "../src/plugins/tokidapp/concierge/deepgram-speech"
+
+// Dynamic: a static import is hoisted above the env assignments, which the module reads at load.
+const {
   createDeepgramSTTConnection,
   createDeepgramTTSConnection,
   isDeepgramEnabled,
   getDeepgramSTTModel,
   getDeepgramTTSVoice,
-  type DeepgramSTTConnection,
-  type DeepgramTTSConnection,
-  type DeepgramVoiceId,
-} from "../src/plugins/tokidapp/concierge/deepgram-speech"
+} = await import("../src/plugins/tokidapp/concierge/deepgram-speech")
 
 // ── Tests ─────────────────────────────────────────────────────
 
@@ -213,6 +217,12 @@ describe("deepgram-speech: STT connection (AC-S1-2, AC-S1-3)", () => {
     sttConn.sendAudio(Buffer.from("fake-audio"))
     expect(ws.sentMessages).toHaveLength(1)
     expect(ws.sentMessages[0]).toBeInstanceOf(Buffer)
+  })
+
+  test("audio from clients, in base64, is sent as the bytes it stands for", () => {
+    ws.simulateOpen()
+    sttConn.sendAudio(Buffer.from([0, 1, 254, 255]).toString("base64"))
+    expect(ws.sentMessages).toEqual([Buffer.from([0, 1, 254, 255])])
   })
 
   test("sendAudio is a no-op when connection is not open", () => {
@@ -367,20 +377,31 @@ describe("deepgram-speech: TTS connection (AC-S1-6, AC-S1-7)", () => {
     expect(ws.options.headers.Authorization).toMatch(/^Token .+$/)
   })
 
-  test("speak sends JSON with text and voice", () => {
+  test("speak sends only the text; the voice is part of the connection", () => {
     ws.simulateOpen()
     ttsConn.speak("Hello world")
 
     expect(ws.sentMessages).toHaveLength(1)
-    const msg = JSON.parse(ws.sentMessages[0])
-    expect(msg.type).toBe("Speak")
-    expect(msg.text).toBe("Hello world")
-    expect(msg.voice).toBe("aura-luna-en")
+    expect(JSON.parse(ws.sentMessages[0])).toEqual({ type: "Speak", text: "Hello world" })
+    expect(new URL(ws.url).searchParams.get("model")).toBe("aura-luna-en")
   })
 
-  test("speak is a no-op when connection is not open", () => {
+  test("what is said while connecting is spoken in order once connected", () => {
     // ws.readyState = 0 (CONNECTING)
+    ttsConn.speak("first")
+    ttsConn.flush()
+    ttsConn.speak("second")
+    expect(ws.sentMessages).toHaveLength(0)
+
+    ws.simulateOpen()
+    expect(ws.sentMessages.map((m) => JSON.parse(m)).map((m) => m.text ?? m.type)).toEqual(["first", "Flush", "second"])
+  })
+
+  test("speak is a no-op after the connection closed", () => {
+    ws.simulateOpen()
+    ws.simulateClose(1006)
     ttsConn.speak("dropped")
+    ttsConn.flush()
     expect(ws.sentMessages).toHaveLength(0)
   })
 
@@ -548,10 +569,7 @@ describe("deepgram-speech: voice normalization", () => {
     const ws = MockWebSocket.instances[0]
     ws.simulateOpen()
     conn.speak("test")
-
-    // The voice in the speak message should be the fallback
-    const msg = JSON.parse(ws.sentMessages[0])
-    expect(msg.voice).toBe("aura-asteria-en")
+    expect(new URL(ws.url).searchParams.get("model")).toBe("aura-asteria-en")
 
     consoleSpy.mockRestore()
   })

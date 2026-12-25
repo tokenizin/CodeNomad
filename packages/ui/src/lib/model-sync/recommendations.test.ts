@@ -21,6 +21,21 @@ describe("localRecommendations", () => {
     assert.match(localRecommendations({ status: "unknown", errorDetails: "Timeout: aborted" })[0], /timeout/)
   })
 
+  it("explains an embedding model instead of calling the result inconclusive", () => {
+    const recs = localRecommendations({ status: "unknown", errorDetails: "Not verified: embedding model, it cannot acknowledge a chat prompt" })
+    assert.match(recs.join(" "), /embedding model/i)
+    assert.doesNotMatch(recs.join(" "), /inconclusive/)
+  })
+
+  it("does not claim a plain error was removed from the list", () => {
+    const recs = localRecommendations({
+      status: "error",
+      errorDetails: "Model unavailable: no live endpoints for this model's version group: No endpoints available for any model in version group",
+    })
+    assert.doesNotMatch(recs.join(" "), /removed from the model list/)
+    assert.match(recs.join(" "), /stays in the list until you remove it/)
+  })
+
   it("has nothing to say for a healthy or never-tested row", () => {
     assert.deepEqual(localRecommendations({ status: "available" }), [])
     assert.deepEqual(localRecommendations({ status: "unknown" }), [])

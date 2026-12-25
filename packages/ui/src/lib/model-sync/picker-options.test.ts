@@ -9,6 +9,7 @@ import {
   contextLimit,
   disclosureKey,
   formatWait,
+  isDeactivatedForPicker,
   isUnavailableForPicker,
   isVerifiedForPicker,
   remainsHiddenAfterWait,
@@ -303,6 +304,38 @@ describe('isVerifiedForPicker', () => {
     }
   })
 
+  it('offers a locally installed model without a passing test, except embedding models', () => {
+    assert.equal(isVerifiedForPicker({ installedLocally: true }), true)
+    // A failed or timed-out test says nothing about a model that is installed.
+    assert.equal(isVerifiedForPicker({ installedLocally: true, status: 'unknown', errorDetails: 'Timeout: model still loading' }), true)
+    assert.equal(isVerifiedForPicker({ installedLocally: true, status: 'error' }), true)
+    // Embedding models cannot chat.
+    assert.equal(
+      isVerifiedForPicker({ installedLocally: true, status: 'unknown', errorDetails: 'Not verified: embedding model, it cannot acknowledge a chat prompt' }),
+      false,
+    )
+    // Untested with no probe details stays hidden.
+    assert.equal(isVerifiedForPicker({ status: 'unknown' }), false)
+  })
+
+  it('offers models whose latest probe was only a timeout, network delay or rate limit', () => {
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Timeout: The operation was aborted.' }),
+      true,
+    )
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Network error: fetch failed' }),
+      true,
+    )
+    assert.equal(
+      isVerifiedForPicker({ status: 'unknown', errorDetails: 'Rate limited: HTTP 429' }),
+      true,
+    )
+    // Server errors and empty replies stay hidden until a real acknowledgment.
+    assert.equal(isVerifiedForPicker({ status: 'unknown', errorDetails: 'Server error: HTTP 500' }), false)
+    assert.equal(isVerifiedForPicker({ status: 'unknown', errorDetails: 'Not verified: the model returned an empty reply' }), false)
+  })
+
   it('auto-switch prefers a verified replacement over a larger unverified one', () => {
     const current = model({
       id: 'cur',
@@ -313,5 +346,37 @@ describe('isVerifiedForPicker', () => {
     const result = resolveAutoSwitch({ providerId: 'p', modelId: 'cur' }, [current, big, verified], NOW, null, () => '')
     assert.equal(result.kind, 'switch')
     if (result.kind === 'switch') assert.equal(result.to.modelId, 'ok')
+  })
+})
+
+// ── SCR-2026-12-08-002: the deactivated gate (MS-AC-10/11/13) ────────────
+
+describe('isDeactivatedForPicker (SCR-2026-12-08-002 — deactivated gate)', () => {
+  it('flags a model carrying the deactivated flag (MS-AC-10)', () => {
+    assert.equal(isDeactivatedForPicker(model({ id: 'quiet', deactivated: true })), true)
+  })
+
+  it('leaves active and flag-less models selectable (MS-AC-11)', () => {
+    assert.equal(isDeactivatedForPicker(model({ id: 'on', deactivated: false })), false)
+    assert.equal(isDeactivatedForPicker(model({ id: 'unset' })), false)
+  })
+
+  it('composes independently with the availability gate (MS-AC-13)', () => {
+    // Available-but-deactivated: availability passes, deactivation hides it.
+    const quiet = model({ id: 'quiet', status: 'available', availability: availableAvailability(NOW), deactivated: true })
+    assert.equal(isUnavailableForPicker(quiet, NOW), false)
+    assert.equal(isDeactivatedForPicker(quiet), true)
+    // Blocked-but-active: hidden for availability reasons only.
+    const blocked = model({
+      id: 'blocked',
+      availability: unavailableAvailability('rate_limited', 'response_429', NOW),
+      deactivated: false,
+    })
+    assert.equal(isUnavailableForPicker(blocked, NOW), true)
+    assert.equal(isDeactivatedForPicker(blocked), false)
+    // Available and active: neither gate hides it.
+    const visible = model({ id: 'ok', status: 'available', availability: availableAvailability(NOW) })
+    assert.equal(isUnavailableForPicker(visible, NOW), false)
+    assert.equal(isDeactivatedForPicker(visible), false)
   })
 })

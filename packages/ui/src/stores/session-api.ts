@@ -67,7 +67,15 @@ import {
 import { getLogger } from "../lib/logger"
 import { requestData } from "../lib/opencode-api"
 import { getRootClient } from "./opencode-client"
-import { getWorktreeSlugForSession, migrateLegacyWorktreeMapToSessionMetadata, pruneStaleLegacyWorktreeMapEntries, removeLegacyParentSessionMapping, setWorktreeSlugForParentSession } from "./worktrees"
+import {
+  ensureWorktreeMapLoaded,
+  ensureWorktreesLoaded,
+  getWorktreeSlugForSession,
+  migrateLegacyWorktreeMapToSessionMetadata,
+  pruneStaleLegacyWorktreeMapEntries,
+  removeLegacyParentSessionMapping,
+  setWorktreeSlugForParentSession,
+} from "./worktrees"
 import { getOpenCodeWorkspaceIdForSession } from "./opencode-workspaces"
 import { hydrateSessionMetadataWithClient } from "./session-metadata"
 import { PROJECT_SESSION_LIST_LIMIT, buildProjectSessionListOptions } from "./session-list-options"
@@ -416,6 +424,8 @@ async function fetchRustCatalogFor(instanceId: string, options?: { fresh?: boole
 /** Sessions plus catalog, for a workspace whose OpenCode isn't running. */
 async function hydrateLocalEngine(instanceId: string): Promise<void> {
   const results = await Promise.allSettled([
+    ensureWorktreesLoaded(instanceId),
+    ensureWorktreeMapLoaded(instanceId),
     fetchLocalSessions(instanceId),
     localEngineEnabled() ? loadRustCatalog(instanceId) : Promise.resolve(undefined),
   ])
@@ -1112,12 +1122,15 @@ async function fetchProviders(instanceId: string): Promise<void> {
     }> = {}
     // "providerId/modelId" keys the user removed in the Model Sync dialog.
     let removedModelKeys = new Set<string>()
+    // SCR-2026-12-08-002: the soft-disabled set — same gate, reversible.
+    let deactivatedModelKeys = new Set<string>()
     try {
       const syncResp = await fetch("/api/model-sync/cached")
       if (syncResp.ok) {
         const syncData = await syncResp.json()
         syncModelMap = syncData.modelMap ?? {}
         removedModelKeys = new Set<string>(Array.isArray(syncData.removed) ? syncData.removed : [])
+        deactivatedModelKeys = new Set<string>(Array.isArray(syncData.deactivatedKeys) ? syncData.deactivatedKeys : [])
       }
     } catch {
       // Non-fatal — sync data is optional enhancement
@@ -1128,7 +1141,7 @@ async function fetchProviders(instanceId: string): Promise<void> {
       name: provider.name,
       defaultModelId: response.default?.[provider.id],
       models: Object.entries(provider.models)
-        .filter(([id]) => !removedModelKeys.has(`${provider.id}/${id}`))
+        .filter(([id]) => !removedModelKeys.has(`${provider.id}/${id}`) && !deactivatedModelKeys.has(`${provider.id}/${id}`))
         .map(([id, model]) => {
         const syncKey = `${provider.id}/${id}`
         const syncEntry = syncModelMap[syncKey]

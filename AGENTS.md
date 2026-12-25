@@ -63,6 +63,12 @@ Behavior for agents:
 - When a change touches a file that exceeds the warning/limit, mention it in your final response and include the file path and approximate line count.
 - When creating new files, aim to stay under the thresholds unless there's a clear reason.
 
+## Server Tests
+
+- Run them with `npm test` in `packages/server`, or pass `--isolate` to `bun test`. Without it all files share one process, and `mock.module` or `fetch` mocks from one file break others.
+- Modules that read `process.env` at load need the env set before a dynamic `await import(...)`: static imports are hoisted above the assignments. `mock.module` factories must then list every export the loaded code imports.
+- Tests must not write to the repo's `tasks/`; work in a temp directory.
+
 ## Tooling Preferences
 - Use the `edit` tool for modifying existing files; prefer it over other editing methods.
 - Use the `write` tool only when creating new files from scratch.
@@ -85,3 +91,23 @@ Quick reference:
 - Server port env: `<SIDECAR>_PORT`
 - Tunnel hostname: `<sidecar>.tokenizin.com`
 - Verify: `curl -s http://localhost:<PORT>/health`
+
+## Learned User Preferences
+
+- Settings dialog opens at full viewport width on desktop, is draggable and resizable, and resets to full width each time it opens; at ≤640px it stays a fixed full-screen layout only.
+- OpenCode landing and empty-session page bodies should use the full page width, not a narrow centered column.
+- Ultron should be the default voice engine with legacy engines kept in the fallback chain; expose engine selection and live status in the voice UI.
+- Destructive actions triggered from voice (git push, deploy, etc.) require explicit approval through the shared voice-tool-guard on every entry point.
+- New voice, channel-monitor, and Ultron HUD surfaces should use Tokenizin `--sw-*` tokens (`tokens-starworld.css`, `STARWORLD_BRAND_GUIDE.md`): square corners on dense panels, rounded glass only for the voice orb and monitor cards.
+- Sync Google provider model catalogs from the live API and downgrade or remove entries that routinely hang or timeout on direct API keys.
+
+## Learned Workspace Facts
+
+- Ultron sidecar listens on port 9978; CodeNomad reads `ULTRON_API_BASE` (default `http://127.0.0.1:9978`) and `ULTRON_API_KEY` from `~/starworld/.env` and must call Ultron server-side on loopback (public hostname can return phone-not-paired).
+- Voice realtime uses WebSocket `/api/voice/session` in `tokidapp-voice-socket.ts` and `tokidapp-socket.ts`; target fallback chain is `ultron → openai → deepgram → local → browser`, overridable via `VOICE_FALLBACK_CHAIN` / `VOICE_DEFAULT_ENGINE`.
+- Ultron has no duplex realtime API; the `ultron` engine is a server-side turn pipeline (VAD, STT, streamed chat, TTS) over the existing WS protocol while CodeNomad executes guarded workspace tools locally.
+- Channel monitoring: collectors for Ultron (`/v1/ultron/monitor/*`) and `wa` (:9989), server routes under `/api/monitor/*`, workspace SSE `monitor.updated`, and notification category `channels`.
+- Worktrees must load during local-engine hydrate even when OpenCode is down; local-engine runs use `getWorktreeDirectoryForSession` as cwd and can persist `worktreeSlug` without OpenCode.
+- Channel monitor sources: `ultron`, `wa`, `codenomad` (local-engine sessions), `nomadworks` (task lanes via `listTasks`), `opencode` (per-workspace `/session` on each ready instance). wa data routes need the loopback-only read-only bearer `WA_MONITOR_TOKEN` (in `starworld/.env.local`, exported by `scripts/wa-sidecar-launchd-wrapper.sh`, enforced by `wa/src/monitor-token.ts`); without it the wa row says "auth required". Monitor layout is `styles/panels/monitor.css` (cards) + `monitor-layout.css` (3 columns above 960px, tabbed single pane below).
+- Co-developed Ultron stack lives in `openultron-voice` (monitor routes, HUD) and `openultron` (Kiri compose/deploy); brand source of truth is starworld `docs/product/STARWORLD_BRAND_GUIDE.md`.
+- NomadWorks PMA preamble paths (`src/lib/nomadworks/capability-router.ts`, `scripts/nomadworks-delegation-preflight.ts`, `tasks/todo`, `tasks/current.md`) are StarWORLD-root relative and exist in `~/starworld`, not in this CodeNomad tree. From a CodeNomad cwd, run preflight as `cd ~/starworld && bun scripts/nomadworks-delegation-preflight.ts <agent-id>`. CodeNomad itself keeps flat `tasks/TASK-*.md` files; `~/starworld/CodeNomad` is a symlink to this checkout, so `{file:../../.nomadworks/...}` resolves to StarWORLD only when the config is opened through that symlink location. Interim note: `evidences/TASK-2026-12-23-005-reconcile-orchestration-preamble/DIVERGENCE.md`.

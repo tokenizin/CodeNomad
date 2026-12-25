@@ -547,3 +547,178 @@ describe('user removal — removeSyncedModels / POST /api/model-sync/remove', ()
     assert.equal(cached.modelMap[`${PROVIDER}/${MODEL}`], undefined)
   })
 })
+
+// Provider-side removal (test batch) and user removal must purge the model
+// from EVERY opencode.json instance (workspace SSOT + per-user/shared
+// configs), not just the first-match file — engines load the shared configs.
+describe('provider removal purges every opencode.json instance', () => {
+  const SECOND_CONFIG = join(home, '.config', 'opencode', 'opencode.json')
+
+  function writeSecondFixture(): void {
+    mkdirSync(join(home, '.config', 'opencode'), { recursive: true })
+    writeFileSync(SECOND_CONFIG, JSON.stringify({
+      $schema: 'https://opencode.ai/config.json',
+      provider: {
+        anthropic: {
+          npm: '@ai-sdk/anthropic',
+          models: { [MODEL]: { name: 'Pinned Sonnet' } },
+        },
+      },
+    }, null, 2))
+  }
+
+  function readSecondConfig(): any {
+    return JSON.parse(readFileSync(SECOND_CONFIG, 'utf-8'))
+  }
+
+  it('findAllOpencodeJsonPaths finds primary + per-user instances, deduped', () => {
+    writeOpencodeFixture()
+    writeSecondFixture()
+    const paths = service.findAllOpencodeJsonPaths()
+    assert.ok(paths.includes(realpathSync(CONFIG_FILE)), 'primary workspace config must be listed')
+    assert.ok(paths.includes(realpathSync(SECOND_CONFIG)), 'per-user config instance must be listed')
+    assert.equal(new Set(paths).size, paths.length, 'paths must be deduped by realpath')
+  })
+
+  it('user removal deletes the model from secondary instances too', async () => {
+    writeOpencodeFixture()
+    writeSecondFixture()
+    await seedCache()
+
+    const result = service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    assert.equal(result.removed, 1)
+    assert.equal(result.configRemoved, 2)
+    assert.equal(readConfig().provider.anthropic.models[MODEL], undefined, 'primary instance must be purged')
+    assert.equal(readSecondConfig().provider.anthropic.models[MODEL], undefined, 'secondary instance must be purged')
+  })
+
+  it('test-driven unsupported removal purges config instances', async () => {
+    writeOpencodeFixture()
+    writeSecondFixture()
+    await seedCache()
+
+    const applied = service.applyModelTestResults([{
+      providerId: PROVIDER,
+      modelId: MODEL,
+      status: 'error',
+      errorDetails: 'Batch-only model, not usable for chat',
+      testedAt: NOW,
+      unsupported: true,
+    }])
+    assert.equal(applied.removed, 1)
+    assert.equal(applied.configRemoved, 2)
+    assert.equal(readConfig().provider.anthropic.models[MODEL], undefined, 'primary instance must be purged')
+    assert.equal(readSecondConfig().provider.anthropic.models[MODEL], undefined, 'secondary instance must be purged')
+    assert.ok(service.getRemovedModelKeys().includes(`${PROVIDER}/${MODEL}`))
+  })
+
+  it('re-removing an already-removed model self-heals a stale config entry', async () => {
+    writeOpencodeFixture()
+    await seedCache()
+    service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+
+    writeOpencodeFixture() // stale entry resurrected in the file only
+    const again = service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+    assert.equal(again.alreadyRemoved, 1)
+    assert.equal(again.configRemoved, 1)
+    assert.equal(readConfig().provider.anthropic.models[MODEL], undefined, 'stale entry must be swept')
+  })
+
+  it('persist deletes removed-list models from the config and sweeps other instances', async () => {
+    writeOpencodeFixture()
+    writeSecondFixture()
+    await seedCache()
+    service.removeSyncedModels([{ providerId: PROVIDER, modelId: MODEL }])
+
+    // Resurrect the stale entries in both files only (legacy drift).
+    writeOpencodeFixture()
+    writeSecondFixture()
+    const result = service.persistSyncedModelsToConfig()
+    assert.equal(result.configRemoved, 2)
+    assert.equal(readConfig().provider.anthropic.models[MODEL], undefined, 'primary instance must be purged by persist')
+    assert.equal(readSecondConfig().provider.anthropic.models[MODEL], undefined, 'secondary instance must be swept by persist')
+  })
+})
+
+// ─── SCR-2026-12-08-002: reversible deactivated set (parallel to removed) ───
+
+describe('SCR-2026-12-08-002 — deactivated set (D-1/D-3, MS-AC-9/12, C-1)', () => {
+  const DEACTIVATED_FILE = join(home, '.config', 'codenomad', 'model-sync-deactivated.json')
+  const KEY = `${PROVIDER}/${MODEL}`
+  const target = [{ providerId: PROVIDER, modelId: MODEL }]
+
+  it('deactivate records the model, persists it, and stays out of the removed list', async () => {
+    await seedCache()
+    const removedBefore = readFileSync(REMOVED_FILE, 'utf-8')
+
+    const result = service.deactivateSyncedModels(target)
+    assert.deepEqual(result, { deactivated: 1, alreadyDeactivated: 0 })
+    assert.ok(service.getDeactivatedModelKeys().includes(KEY))
+
+    const persisted = JSON.parse(readFileSync(DEACTIVATED_FILE, 'utf-8'))
+    assert.ok(persisted[KEY], 'deactivated set must be persisted to model-sync-deactivated.json (MS-AC-9)')
+    assert.equal(typeof persisted[KEY].deactivatedAt, 'number')
+    assert.equal(readFileSync(REMOVED_FILE, 'utf-8'), removedBefore, 'deactivate must not touch the removed list (MS-AC-12)')
+  })
+
+  it('deactivate and activate are idempotent (C-1)', async () => {
+    await seedCache()
+    service.deactivateSyncedModels(target)
+    assert.deepEqual(service.deactivateSyncedModels(target), { deactivated: 0, alreadyDeactivated: 1 })
+
+    assert.deepEqual(service.activateSyncedModels(target), { activated: 1, alreadyActive: 0 })
+    assert.equal(service.getDeactivatedModelKeys().includes(KEY), false)
+    assert.deepEqual(service.activateSyncedModels(target), { activated: 0, alreadyActive: 1 })
+  })
+
+  it('does not double-count duplicates inside one batch', async () => {
+    await seedCache()
+    const result = service.deactivateSyncedModels([...target, ...target])
+    assert.equal(result.deactivated, 1)
+    assert.equal(result.alreadyDeactivated, 0, 'in-batch duplicates are deduped, not double-reported')
+    assert.equal(service.getDeactivatedModelKeys().filter((key) => key === KEY).length, 1)
+  })
+
+  it('routes validate input, report counts, and /cached exposes deactivatedKeys', async () => {
+    await seedCache()
+    const postDeactivate = (body: unknown) =>
+      routes.handleDeactivateModels(new Request('http://x/api/model-sync/deactivate', { method: 'POST', body: JSON.stringify(body) }))
+    const postActivate = (body: unknown) =>
+      routes.handleActivateModels(new Request('http://x/api/model-sync/activate', { method: 'POST', body: JSON.stringify(body) }))
+
+    assert.equal((await postDeactivate({})).status, 400)
+    assert.equal((await postDeactivate({ models: [] })).status, 400)
+    assert.equal((await postDeactivate({ models: [{ providerId: PROVIDER }] })).status, 400)
+    assert.equal((await postActivate({ models: 'nope' })).status, 400)
+
+    const ok = await postDeactivate({ models: target })
+    assert.equal(ok.status, 200)
+    assert.deepEqual(await ok.json(), { deactivated: 1, alreadyDeactivated: 0 })
+
+    const cached = await (await routes.handleGetCachedSync()).json() as { deactivatedKeys: string[] }
+    assert.ok(cached.deactivatedKeys.includes(KEY), '/cached must expose deactivatedKeys for the picker gate (MS-AC-10)')
+
+    const again = await postActivate({ models: target })
+    assert.equal(again.status, 200)
+    assert.deepEqual(await again.json(), { activated: 1, alreadyActive: 0 })
+  })
+
+  it('a re-sync keeps a deactivated model existing-but-ignored (no state churn)', async () => {
+    await seedCache()
+    markUnavailable()
+    service.deactivateSyncedModels(target)
+
+    const realNow = Date.now
+    Date.now = () => NOW + 6 * 60 * 1000 // past the 5-minute cache TTL
+    try {
+      const result = await service.syncProviderModels(PROVIDER, [])
+      const model = result.models.find((m) => m.id === MODEL)
+      assert.ok(model, 'deactivated model stays in the result so the table can badge/re-activate it')
+      assert.equal(model.status, 'unknown', 'previous status carried over untouched')
+      assert.equal(model.availability?.reason, 'rate_limited', 'previous availability carried over untouched')
+      assert.ok(service.getDeactivatedModelKeys().includes(KEY), 'deactivated set survives re-sync')
+    } finally {
+      Date.now = realNow
+    }
+  })
+})

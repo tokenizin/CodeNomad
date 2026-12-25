@@ -206,6 +206,12 @@ export interface Model {
   lastTested?: number
   /** Epoch ms of the last model test whose reply acknowledged the test prompt. */
   verifiedAt?: number
+  /**
+   * Reported as installed by the local Ollama server (live `/api/tags`). Such a
+   * model is offered in the picker without a passing prompt test: it is free to
+   * call and its presence is already proof it exists.
+   */
+  installedLocally?: boolean
   errorDetails?: string
   availability?: ModelAvailability
 }

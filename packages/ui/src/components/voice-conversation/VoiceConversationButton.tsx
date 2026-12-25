@@ -1,5 +1,6 @@
 import { createMemo, Show } from "solid-js"
-import { Loader2, Mic, Volume2, Pause, Square, AlertCircle } from "lucide-solid"
+import { Loader2, Mic, Volume2, Pause, Square, AlertCircle, Radio } from "lucide-solid"
+import { RecordingIndicator } from "./RecordingIndicator"
 import { voiceConversationStore } from "./store"
 import { tGlobal } from "../../lib/i18n"
 import type { VoiceConversationState } from "./types"
@@ -10,6 +11,7 @@ export interface VoiceConversationButtonProps {
   onPause: () => void
   onResume: () => void
   onStop: () => void
+  onOpenMonitor?: () => void
   disabled?: boolean
 }
 
@@ -103,7 +105,8 @@ export function VoiceConversationButton(props: VoiceConversationButtonProps) {
   }
 
   const isBusy = () => state() === "connecting" || state() === "processing"
-  const isActive = createMemo(() => state() !== "idle" && state() !== "error" && state() !== "connecting")
+  // After an error there can still be a recording to save
+  const isActive = createMemo(() => voiceConversationStore.isRecording() || state() !== "idle" && state() !== "error" && state() !== "connecting")
 
   function handleEndClick() {
     if (props.disabled) return
@@ -152,6 +155,8 @@ export function VoiceConversationButton(props: VoiceConversationButtonProps) {
         </Show>
       </button>
 
+      <RecordingIndicator />
+
       {/* Visible end button — shown when conversation is active */}
       <Show when={isActive()}>
         <button
@@ -163,6 +168,19 @@ export function VoiceConversationButton(props: VoiceConversationButtonProps) {
           title={tGlobal("voiceConversation.button.endTitle")}
         >
           <Square class="h-3.5 w-3.5 fill-current" />
+        </button>
+      </Show>
+
+      <Show when={props.onOpenMonitor}>
+        <button
+          type="button"
+          class="voice-conv-monitor-btn"
+          onClick={() => props.onOpenMonitor?.()}
+          disabled={props.disabled}
+          aria-label={tGlobal("monitor.openTab")}
+          title={tGlobal("monitor.openTab")}
+        >
+          <Radio class="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </Show>
     </div>
