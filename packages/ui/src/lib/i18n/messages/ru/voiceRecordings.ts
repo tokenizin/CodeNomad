@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "Удалить",
   "voiceRecordings.error.delete": "Не удалось удалить эту запись.",
   "voiceRecordings.expiry": "Записи удаляются через 30 дней.",
+  "voiceRecordings.notice.title": "Голосовые разговоры записываются",
+  "voiceRecordings.notice.message": "Ваш голос и голос ассистента записываются и хранятся на сервере. Записи удаляются через 30 дней, но вы можете удалить их раньше.",
+  "voiceRecordings.notice.confirm": "Начать",
 }

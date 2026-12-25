@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "删除",
   "voiceRecordings.error.delete": "无法删除此录音。",
   "voiceRecordings.expiry": "录音会在 30 天后删除。",
+  "voiceRecordings.notice.title": "语音对话会被录音",
+  "voiceRecordings.notice.message": "您和助手的声音会被录音并保存在服务器上。录音会在 30 天后删除，您也可以提前删除。",
+  "voiceRecordings.notice.confirm": "开始",
 }

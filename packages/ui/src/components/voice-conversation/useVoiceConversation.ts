@@ -3,6 +3,7 @@ import { voiceConversationStore } from "./store"
 import { ConversationRecorder } from "../../lib/conversation-recorder"
 import { RealtimeVoiceClient, setConversationRecorder, setOnPlaybackQueueEmpty, clearAudioQueue } from "../../lib/realtime-voice"
 import { DEFAULT_CONVERSATION_VOICE, conversationVoiceRequest } from "../../lib/conversation-voice"
+import { acceptRecordingNotice } from "./recording-notice"
 import { createUtteranceCollector } from "./utterance-collector"
 import { tGlobal } from "../../lib/i18n"
 import { loadSpeechCapabilities } from "../../stores/speech"
@@ -46,15 +47,23 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
   let responseInProgress = false
   /** Changes when a conversation ends, so that one still starting can tell. */
   let conversation = 0
+  let disposed = false
   const utterances = createUtteranceCollector((text) => {
     options.onTranscript?.({ id: crypto.randomUUID(), role: "user", text, timestamp: Date.now() })
   })
+
+  /** A draft has no session yet, so nothing could find its recording again. */
+  const isRecorded = () => Boolean(options.sessionId) && options.sessionId !== "__no_session_draft__"
 
   // ── Start conversation ──
 
   async function startConversation(): Promise<void> {
     const { state } = voiceConversationStore
-    if (state() !== "idle" && state() !== "error") return
+    const canStart = () => !disposed && (state() === "idle" || state() === "error")
+    if (!canStart()) return
+    if (isRecorded() && !(await acceptRecordingNotice(tGlobal))) return
+    // Started or left while the notice was open
+    if (!canStart()) return
 
     // Left over from a conversation that failed
     active?.stop()
@@ -245,8 +254,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
   // ── Session recording ──
 
   function startSessionRecording() {
-    // A draft has no session yet, so nothing could find its recording again
-    if (!options.sessionId || options.sessionId === "__no_session_draft__") return
+    if (!isRecorded()) return
     recordedSessionId = options.sessionId
     voiceConversationStore.setRecordingDuration(0)
     try {
@@ -337,6 +345,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
   // ── Cleanup on component unmount ──
 
   onCleanup(() => {
+    disposed = true
     const wasActive = active === controls
     endSession()
     // The state is shared: the next prompt would show a conversation that has ended

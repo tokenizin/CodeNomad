@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "मेटाउनुहोस्",
   "voiceRecordings.error.delete": "यो रेकर्डिङ मेटाउन सकिएन।",
   "voiceRecordings.expiry": "रेकर्डिङहरू ३० दिनपछि मेटाइन्छन्।",
+  "voiceRecordings.notice.title": "आवाज कुराकानी रेकर्ड गरिन्छ",
+  "voiceRecordings.notice.message": "तपाईंको र सहायकको आवाज रेकर्ड गरी सर्भरमा राखिन्छ। रेकर्डिङहरू ३० दिनपछि मेटाइन्छन्, र तपाईं त्यसअघि पनि मेटाउन सक्नुहुन्छ।",
+  "voiceRecordings.notice.confirm": "सुरु गर्नुहोस्",
 }
