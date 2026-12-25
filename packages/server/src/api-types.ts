@@ -626,6 +626,13 @@ export interface MonitorSnapshotPayload {
     at: number
     source?: MonitorChannelSource
   }>
+  /** Agents waiting on a person (permission or question). Absent from older servers. */
+  inbox?: Array<{
+    id: string
+    conversationId: string
+    kind: "permission" | "question"
+    since: string
+  }>
 }
 
 export type WorkspaceEventPayload =

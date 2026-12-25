@@ -41,6 +41,7 @@ import type { HistoryAttachment, HistoryMessage } from "../../local-engine/store
 import { WorkflowSupervisor } from "../../local-engine/workflows.js"
 import type { Manager } from "../../local-engine/workflows.js"
 import { ReplyParts } from "../../local-engine/reply-parts.js"
+import { pendingAsks } from "../../local-engine/pending-asks.js"
 import { RunBus } from "../../local-engine/run-bus.js"
 import { canWrite, historyForAgent, saveUploads, startStream } from "./local-engine-io.js"
 import type { SavedUploads } from "./local-engine-io.js"
@@ -231,6 +232,7 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
       // A task_start goes on to the browser with its session and message ids.
       const event = taskSessions ? taskSessions.apply(incoming) : incoming
       transcript.push(event)
+      if (sessionKey) pendingAsks.track(sessionKey, event)
       send(event)
       // A workflow the Product Manager started or wrote to runs in the background; its runner's process ends with workflow_done.
       if (incoming.type === "workflow_start" && manager) supervisor.start(manager, incoming)
@@ -563,6 +565,7 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
     const temp = `${target}.tmp`
     fs.writeFileSync(temp, JSON.stringify(doc))
     fs.renameSync(temp, target)
+    pendingAsks.close(sessionKey, requestId)
     return { answered: true }
   }
 
