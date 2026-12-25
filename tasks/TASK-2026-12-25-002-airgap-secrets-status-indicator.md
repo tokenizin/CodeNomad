@@ -118,3 +118,100 @@ BA and Tech Lead produce, in their returns (and appended to this file):
 ## Discussion Record
 
 - PO request 2026-12-25 (verbatim intent preserved in "PO request" section above). BA pre-sync analysis appended 2026-12-25; PMA to draft `docs/scrs/SCR-2026-12-25-001-*.md` from this sync.
+
+# Tech Lead: Technical Approach (pre-sync, 2026-12-25)
+
+## Reviews / confirmations
+
+- Verified the server route pattern: `register*Routes(app, deps)` in `packages/server/src/server/routes/*.ts`, registered in `http-server.ts` (`registerChannelMonitorRoutes` call at line 482, import at line 65). A new `registerAirgapRoutes(app)` follows this exactly.
+- Verified the auth gate: `http-server.ts` `preHandler` (line 310) gates any `/api/*` path via `requiresAuthForApi` (line 358). `/api/airgap/status` is NOT in `publicApiPaths` (line 318), so it inherits the standard `/api/*` session gate — no exception, no loopback-only restriction needed (the response carries no secret material; `nvidia_key_loaded` is a boolean, the key value is never in the payload). Matches BA R9 / AC-9.
+- Verified the closest server analog: `packages/server/src/local-llm/service.ts` — env override (`OLLAMA_BASE_URL`), `AbortSignal.timeout`, `available:false` fallback on any failure (never throws), pure parse helpers + colocated `service.test.ts` (node:test + node:assert/strict). The airgap service mirrors this shape.
+- Verified the UI poll/cleanup precedent: `setInterval` + `onCleanup(() => clearInterval(...))` (`model-selector.tsx:149-150`, `session-list.tsx:71-72`). The channel-monitor store (`stores/channel-monitor.ts`) is the precedent for a polled global snapshot with refresh + catch.
+- Verified i18n: flat `"dot.keys"` strings, `as const`, merged per locale; `mergeMessageParts` throws on duplicate keys across parts. `t()` reaches StatusTab via `props.t`. Interpolation is `/\{(\w+)\}/g` (word-char placeholders only — no hyphens). 10 locale `instance.ts` files confirmed (de, en, es, fr, he, id, ja, ne, ru, zh-Hans) — the Scope section's "11 locales" is the discrepancy BA already caught; verified count is 10.
+- Verified test runners: server `bun test --isolate __tests__ src` (auto-discovers colocated `*.test.ts`); UI `node --import tsx --test <explicit globs>` — a new UI test file is NOT auto-discovered and MUST be added to `packages/ui/package.json` `scripts.test`. (Touch-list item / gotcha.)
+- Confirmed no existing airgap/vault/sanitization code (rg: only an unrelated `iconv-lite` encoding-table hit). New feature.
+
+## Technical approach
+
+### 1. Server — `GET /api/airgap/status`
+
+New service `packages/server/src/airgap/service.ts`:
+- `normalizeGatewayBase(baseUrl?)`: trim + strip trailing slashes; default `process.env.ALIAS_AI_GATEWAY_BASE_URL?.trim() || "http://127.0.0.1:8787"`. (Pure, testable.)
+- `parseCloudEntropyLeakage(raw)`: parse `"0.00% [VERIFIED]"` → `{ percent: number|null, verified: boolean, raw: string|null }`. Regex `/^\s*([0-9]*\.?[0-9]+)\s*%\s*(\[VERIFIED\])?\s*$/i`; `verified` true only when the `[VERIFIED]` suffix is present; no match → `percent: null`. (Pure, testable.)
+- `normalizeCounter(value)`: finite, non-negative integer → number; else `null` (never fabricate 0 for negative/non-numeric). (Pure, testable.)
+- `normalizeAirgapPayload(payload)`: map gateway JSON → normalized contract; per-field `null` on missing/invalid (graceful degradation; section stays visible, only the affected indicator is unavailable). (Pure, testable.)
+- `fetchAirgapStatus(baseUrl?)`: `fetch(`${host}/`, { signal: AbortSignal.timeout(AIRGAP_GATEWAY_TIMEOUT_MS) })`; on throw → `{available:false, reason:"timeout"|"unreachable"}`; on non-2xx → `{available:false, reason:"non_2xx"}`; on malformed JSON / non-object → `{available:false, reason:"malformed"}`; on success → `{available:true, ...normalizeAirgapPayload(json)}`. Never throws, never 500. (Async; the unreachable/timeout branches are testable against a dead port, mirroring `local-llm/service.test.ts`.)
+
+New route `packages/server/src/server/routes/airgap.ts`:
+- `registerAirgapRoutes(app)` → `app.get("/api/airgap/status", async (_req, reply) => reply.send(await fetchAirgapStatus()))`. Always 200 (the `available:false` body is the failure channel). Thin — all logic in the service.
+
+Modified `packages/server/src/server/http-server.ts`:
+- Import `registerAirgapRoutes` (near line 65) and call `registerAirgapRoutes(app)` next to `registerChannelMonitorRoutes(app, { channelMonitor })` (line 482). No deps needed (the service reads env + fetches).
+
+Modified `packages/server/src/api-types.ts` (+ re-export in `packages/api-types/src/index.ts`):
+- Add the shared response contract: `AirgapStatusResponse` (discriminated union `available:true|false`), `AirgapUnavailableReason` (`"unreachable"|"timeout"|"non_2xx"|"malformed"`), `AirgapCloudLeakage`, `AirgapStats`. (Canonical shared-contract path, matching `MonitorSnapshotPayload`.)
+
+Timeout: `AIRGAP_GATEWAY_TIMEOUT_MS = 2000` (module const; loopback fetch is sub-ms, 2s is generous). Not env-overridable (the task specifies only `ALIAS_AI_GATEWAY_BASE_URL`); note it could be made env-overridable if needed.
+
+### 2. UI — StatusTab section + poll
+
+Modified `packages/ui/src/lib/api-client.ts`:
+- Add `fetchAirgapStatus(): Promise<AirgapStatusResponse>` to `serverApi`, using `request("/api/airgap/status")`. (`request` attaches StarGuard bearer + credentials and throws only on a CodeNomad-server failure; a gateway-down arrives as a resolved `{available:false}`.)
+
+New `packages/ui/src/lib/airgap-status.ts` (pure display helpers) + colocated `airgap-status.test.ts` (node:test + node:assert/strict, mirroring `model-sync/capability-state.test.ts`):
+- `formatCloudLeakage(leakage)` → display string (`"0.00%"` + verified marker when `verified`; plain `"0.00%"` when not; unavailable when `percent === null`).
+- `formatKeyCount(n)` → `"N keys"` / unavailable when `null`.
+- `deriveAirgapDisplayState(response)` → `{ kind: "ok"|"unreachable"|"stale", ... }` (drives the section's render: live / unreachable / stale-with-last-good).
+- (Pure, no Solid imports — testable in isolation.)
+
+Modified `packages/ui/src/components/instance/shell/right-panel/tabs/StatusTab.tsx`:
+- Add an `"airgap"` entry to `statusSections` (`labelKey`/`tooltipKey` in the `instanceShell.rightPanel.sections.airgap` family; `render: renderAirgapSection`).
+- Polling in the component body: `onMount` → `setInterval(() => void pollAirgap(), AIRGAP_POLL_MS)`; `onCleanup(() => clearInterval(timer))`. Signals: `lastGood`, `stale`, `lastSuccessAt`. On success (`available:true`): `lastGood = res`, `stale = false`, `lastSuccessAt = now`. On failure (`available:false` OR `request` throws): if `lastGood` → `stale = true` (keep last-good visible + stale badge + last-success timestamp); else → unreachable state. Never render fabricated zeros.
+- `renderAirgapSection` reads the signals and uses the pure helpers; shows live / unreachable / stale states explicitly.
+- Structural note: the section is NOT gated on `activeSession` (BA R7/AC-6) — it renders on every instance. Polling lives in the StatusTab body (runs while the Status tab is mounted), independent of accordion expansion. (Optional refinements, flagged not required: poll only when the section is expanded, or move to a shared store to dedupe across open instances.)
+
+Modified `packages/ui/package.json`:
+- Add `src/lib/airgap-status.test.ts` to `scripts.test` (the UI runner enumerates explicit globs; without this the new test is never executed). — Touch-list item / gotcha.
+
+Poll interval: `AIRGAP_POLL_MS = 15000` (recommended; 30000 matches the channel-monitor cadence if consistency is preferred). Tunable.
+
+### 3. i18n
+
+Modified (10 files): `packages/ui/src/lib/i18n/messages/{en,de,es,fr,he,id,ja,ne,ru,zh-Hans}/instance.ts`.
+- New keys in the `instanceShell.rightPanel.sections.airgap` family (section label + tooltip) and `instanceShell.airgap.*` (the four indicator labels, the unavailable/stale states, the key-loaded chip, the compliance list, the rehydrate-mode line, the last-success timestamp). All user-visible strings via `props.t(...)`; placeholders word-char only (`{count}`, `{percent}` — no hyphens). Add to `en` first, then every other locale (missing keys fall back to en, so gaps are easy to miss — BA R8/AC-8). 10 locale dirs total; en is the reference source, the other 9 get translations.
+
+## File-level touch list
+
+NEW:
+- `packages/server/src/airgap/service.ts` — fetch + normalize (pure helpers + `fetchAirgapStatus`).
+- `packages/server/src/airgap/service.test.ts` — node:test unit tests (normalize + unreachable fallback).
+- `packages/server/src/server/routes/airgap.ts` — `registerAirgapRoutes` (thin route).
+- `packages/ui/src/lib/airgap-status.ts` — pure display helpers.
+- `packages/ui/src/lib/airgap-status.test.ts` — node:test unit tests (display helpers).
+
+MODIFIED:
+- `packages/server/src/server/http-server.ts` — import + `registerAirgapRoutes(app)`.
+- `packages/server/src/api-types.ts` — `AirgapStatusResponse` + related types.
+- `packages/api-types/src/index.ts` — re-export the new types.
+- `packages/ui/src/lib/api-client.ts` — `serverApi.fetchAirgapStatus()`.
+- `packages/ui/src/components/instance/shell/right-panel/tabs/StatusTab.tsx` — airgap section + poll/cleanup/stale.
+- `packages/ui/package.json` — add the new UI test to `scripts.test`.
+- `packages/ui/src/lib/i18n/messages/{en,de,es,fr,he,id,ja,ne,ru,zh-Hans}/instance.ts` (10 files) — i18n keys.
+- `codemap.yml` (root) — add the new server/UI files to `internals` (CodeNomad convention).
+
+## Edge cases (must never 500, never fabricate zeros)
+
+- Gateway down / connection refused → `{available:false, reason:"unreachable"}`.
+- Timeout (AbortSignal fires) → `{available:false, reason:"timeout"}`.
+- Non-2xx gateway status → `{available:false, reason:"non_2xx"}`.
+- 2xx but malformed JSON / non-object body → `{available:false, reason:"malformed"}`.
+- 2xx valid JSON but missing/invalid fields → `available:true` with `null` per affected field; the section stays visible and only that indicator shows unavailable (BA AC-3).
+- `cloud_entropy_leakage` without `[VERIFIED]` → renders without the verified claim; unparseable → that indicator unavailable, rest visible.
+- Negative / non-numeric counters → `null` (UI shows unavailable, never 0).
+- CodeNomad server itself unreachable (the UI `request` throws) → UI catches → stale (if last-good) else unreachable. Two-layer failure model: gateway-down arrives as resolved `{available:false}`; server-down arrives as a thrown error. Both handled.
+
+## Technical endorsement of BA decisions
+
+- OD-1 (one shared vs two indicators): endorse ONE shared section (BA R1). The payload has no per-product counters/tags; two sections would fabricate a distinction. This resolves task AC-3 (the CodeNomad-vs-NomadWorks ambiguity) as an open PO decision with a technical recommendation — recorded for the SCR.
+- OD-2 (session scoping): endorse — stats are global/cumulative; the section is not session-gated and must not claim per-session isolation.
+- OD-3 (secondary fields): endorse BA's recommendation (include `nvidia_key_loaded`, `compliance`, `rehydrate_mode` as compact secondary rows; omit `uptime_seconds`, `total_requests`, `rehydrated_secrets` from the panel). The route may still return the full normalized shape (faithful proxy); the UI selects what to render per OD-3.
