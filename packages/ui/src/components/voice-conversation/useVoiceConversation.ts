@@ -18,6 +18,14 @@ import type {
   VoiceConversationOptions,
 } from "./types"
 
+/** What controls the conversation being held. Every open session shows its state, so each one's buttons act on it. */
+interface Controls {
+  pause: () => void
+  resume: () => void
+  stop: () => void
+}
+let active: Controls | null = null
+
 /**
  * Core hook for the unified voice conversation system.
  *
@@ -49,7 +57,8 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
     if (state() !== "idle" && state() !== "error") return
 
     // Left over from a conversation that failed
-    endSession()
+    active?.stop()
+    active = controls
     const starting = conversation
     voiceConversationStore.setState("connecting")
     voiceConversationStore.setLastError(null)
@@ -192,7 +201,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
     }
   }
 
-  async function stopConversation(): Promise<void> {
+  function stopConversation() {
     endSession()
 
     // Disable conversation mode
@@ -215,7 +224,10 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
       responseInProgress = false
     }
     void finalizeRecording()
+    if (active === controls) active = null
   }
+
+  const controls: Controls = { pause: pauseConversation, resume: resumeConversation, stop: stopConversation }
 
   // ── Interruption (user clicks during speaking) ──
 
@@ -298,7 +310,6 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
         sessionId,
         blobUrl: data.blobUrl,
         durationMs,
-        transcript: "",
         createdAt: new Date().toISOString(),
       })
     } catch (err) {
@@ -315,9 +326,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
       if (!response.ok) return []
       const data = await response.json()
       const recs: SessionRecording[] = data.recordings ?? []
-      if (recs.length > 0) {
-        voiceConversationStore.setRecordings(recs)
-      }
+      voiceConversationStore.setRecordings((prev) => [...prev.filter((other) => other.sessionId !== sessionId), ...recs])
       return recs
     } catch (err) {
       console.error("[useVoiceConversation] Failed to restore session:", err)
@@ -328,7 +337,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
   // ── Cleanup on component unmount ──
 
   onCleanup(() => {
-    const wasActive = client !== null
+    const wasActive = active === controls
     endSession()
     // The state is shared: the next prompt would show a conversation that has ended
     if (wasActive) voiceConversationStore.setState("idle")
@@ -336,9 +345,9 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
 
   return {
     startConversation,
-    pauseConversation,
-    resumeConversation,
-    stopConversation,
+    pauseConversation: () => (active ?? controls).pause(),
+    resumeConversation: () => (active ?? controls).resume(),
+    stopConversation: async () => (active ?? controls).stop(),
     interruptAgent,
     restoreSession,
   }

@@ -31,6 +31,7 @@ import {
 } from "../stores/conversation-speech"
 import { useVoiceConversation } from "./voice-conversation/useVoiceConversation"
 import { VoiceConversationButton } from "./voice-conversation/VoiceConversationButton"
+import { VoiceRecordings } from "./voice-conversation/VoiceRecordings"
 import { voiceConversationStore } from "./voice-conversation/store"
 import { openChannelMonitorTab } from "../stores/channel-monitor"
 import { selectMonitorTab } from "../stores/app-tabs"
@@ -1305,6 +1306,7 @@ export default function PromptInput(props: PromptInputProps) {
                   }}
                   disabled={Boolean(props.disabled)}
                 />
+                <VoiceRecordings sessionId={props.sessionId} />
               </Show>
               <input
                 ref={fileInputRef}

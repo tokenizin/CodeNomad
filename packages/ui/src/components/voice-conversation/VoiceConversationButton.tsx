@@ -1,5 +1,6 @@
 import { createMemo, Show } from "solid-js"
 import { Loader2, Mic, Volume2, Pause, Square, AlertCircle, Radio } from "lucide-solid"
+import { RecordingIndicator } from "./RecordingIndicator"
 import { voiceConversationStore } from "./store"
 import { tGlobal } from "../../lib/i18n"
 import type { VoiceConversationState } from "./types"
@@ -104,7 +105,8 @@ export function VoiceConversationButton(props: VoiceConversationButtonProps) {
   }
 
   const isBusy = () => state() === "connecting" || state() === "processing"
-  const isActive = createMemo(() => state() !== "idle" && state() !== "error" && state() !== "connecting")
+  // After an error there can still be a recording to save
+  const isActive = createMemo(() => voiceConversationStore.isRecording() || state() !== "idle" && state() !== "error" && state() !== "connecting")
 
   function handleEndClick() {
     if (props.disabled) return
@@ -152,6 +154,8 @@ export function VoiceConversationButton(props: VoiceConversationButtonProps) {
           <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
         </Show>
       </button>
+
+      <RecordingIndicator />
 
       {/* Visible end button — shown when conversation is active */}
       <Show when={isActive()}>

@@ -16,6 +16,7 @@ import { settingsMessages } from "./settings"
 import { timeMessages } from "./time"
 import { toolCallMessages } from "./toolCall"
 import { voiceConversationMessages } from "./voice-conversation"
+import { voiceRecordingsMessages } from "./voiceRecordings"
 import { mergeMessageParts } from "../merge"
 
 export const idMessages = mergeMessageParts(
@@ -37,4 +38,5 @@ export const idMessages = mergeMessageParts(
   remoteAccessMessages,
   commandMessages,
   voiceConversationMessages,
+  voiceRecordingsMessages,
 )

@@ -33,8 +33,7 @@ export interface SessionRecording {
   id: string
   sessionId: string
   blobUrl: string
-  durationMs: number
-  transcript: string
+  durationMs: number | null
   createdAt: string
 }
 
@@ -77,6 +76,7 @@ export interface VoiceConversationStore {
   setIsRecording: Setter<boolean>
   recordingDuration: Accessor<number>
   setRecordingDuration: Setter<number>
+  /** Of every session opened so far, newest first within each. */
   recordings: Accessor<SessionRecording[]>
   setRecordings: Setter<SessionRecording[]>
   addRecording: (recording: SessionRecording) => void

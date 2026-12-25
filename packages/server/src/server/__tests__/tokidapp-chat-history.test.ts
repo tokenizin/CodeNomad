@@ -132,6 +132,16 @@ describe("recordings", () => {
     expect(await play("guest", "b.webm")).toBe(404)
   })
 
+  test("recordings of a session the database does not know are listed too, and none twice", async () => {
+    await save(null, "coding-session", "a.webm")
+    expect(count('"TokiDAPPAudioRecording"')).toBe(0)
+    expect(await list(null, "coding-session")).toBe(1)
+    expect(await list("guest", "coding-session")).toBe(0)
+    await save(null, "mine", "b.webm")
+    expect(count('"TokiDAPPAudioRecording"')).toBe(1)
+    expect(await list(null, "mine")).toBe(1)
+  })
+
   test("a guest gets nothing while the database is down", async () => {
     await save(null, "theirs", "b.webm")
     dbDown = true

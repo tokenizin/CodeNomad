@@ -1,5 +1,5 @@
 const messages: Record<string, string> = {
-  "voiceConversation.button.idle": "Mulai percakapan suara",
+  "voiceConversation.button.idle": "Mulai percakapan suara (direkam)",
   "voiceConversation.button.listening": "Mendengarkan...",
   "voiceConversation.button.speaking": "Berbicara...",
   "voiceConversation.button.paused": "Dijeda — ketuk untuk melanjutkan",

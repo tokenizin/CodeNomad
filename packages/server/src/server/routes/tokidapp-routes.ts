@@ -214,17 +214,18 @@ export function registerTokidappRoutes(app: FastifyInstance, starGuardJwtHandler
       const guest = await readGuest(request, starGuardJwtHandler)
       if (guest && !(await mayUseSession(guest, sessionId))) return { recordings: [] }
 
-      // Try DB first; fall back to local store if unavailable
+      // A recording is only in the local store if the database was down when it was made, or has no
+      // such session: those of the web app's coding sessions are not in it
+      const local = getLocalRecordings(sessionId)
       try {
-        const dbRecordings = await findRecordingsBySession(sessionId)
-        return { recordings: dbRecordings }
+        const stored = await findRecordingsBySession(sessionId)
+        const ids = new Set(stored.map((recording) => recording.id))
+        const recordings = [...stored, ...local.filter((recording) => !ids.has(recording.id))]
+        return { recordings: recordings.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) }
       } catch {
         request.log.warn("DB unavailable, reading recordings from local store")
+        return { recordings: local }
       }
-
-      // Fall back to locally-persisted recordings
-      const localRecordings = getLocalRecordings(sessionId)
-      return { recordings: localRecordings }
     } catch {
       // Even on unexpected errors, return empty rather than 500
       return { recordings: [] }
