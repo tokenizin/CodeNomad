@@ -2,7 +2,7 @@ import Busboy, { type BusboyHeaders } from "@fastify/busboy"
 import type { FastifyInstance } from "fastify"
 import type { StarGuardJwtHandler, StarGuardPayload } from "../../auth/starguard-jwt"
 import { deleteRecording, findRecordingById, findRecordingsByFile } from "../../lib/tokidapp-queries"
-import { deleteLocalRecording, getLocalRecording, getLocalRecordingsByFile } from "./local-recordings"
+import { RECORDINGS_DIR, deleteLocalRecording, getLocalRecording, getLocalRecordingsByFile } from "./local-recordings"
 import { mayUseSession, readGuest } from "./tokidapp-direct-helpers"
 import { TUNNEL_PUBLIC_URL } from "./tokidapp-shared"
 import { apiPost } from "../../plugins/tokidapp/orchestrator/starguard-client"
@@ -27,7 +27,7 @@ async function mayPlay(guest: StarGuardPayload, filename: string): Promise<boole
 }
 
 export function registerRecordingRoutes(app: FastifyInstance, starGuardJwtHandler?: StarGuardJwtHandler) {
-  const recordingsDir = path.join(os.homedir(), ".config", "codenomad", "recordings")
+  const recordingsDir = RECORDINGS_DIR
   fs.mkdirSync(recordingsDir, { recursive: true })
 
   app.register(async (instance) => {

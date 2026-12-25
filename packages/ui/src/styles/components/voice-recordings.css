@@ -60,6 +60,11 @@
   @apply text-sm font-semibold;
 }
 
+.voice-recordings-expiry {
+  @apply text-xs;
+  color: var(--text-muted);
+}
+
 .voice-recordings-list {
   @apply flex flex-col gap-1 overflow-y-auto;
 }

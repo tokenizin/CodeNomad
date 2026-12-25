@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "¿Eliminar la grabación del {date}? Esta acción no se puede deshacer.",
   "voiceRecordings.delete.confirm": "Eliminar",
   "voiceRecordings.error.delete": "No se pudo eliminar esta grabación.",
+  "voiceRecordings.expiry": "Las grabaciones se eliminan después de 30 días.",
 }

@@ -7,6 +7,7 @@ import path from "path"
 import { fileURLToPath } from "url"
 import { createRequire } from "module"
 import { createHttpServer } from "./server/http-server"
+import { startRecordingExpiry } from "./server/routes/recording-expiry"
 import { WorkspaceManager } from "./workspaces/manager"
 import { resolveConfigLocation } from "./config/location"
 import { SettingsService } from "./settings/service"
@@ -536,6 +537,8 @@ async function main() {
   if (!localStart) {
     throw new Error("No listeners started")
   }
+
+  startRecordingExpiry(logger.child({ component: "recordings" }))
 
   const remoteStart = httpsStart ?? httpStart
   const remoteProtocol: "http" | "https" = httpsStart ? "https" : "http"

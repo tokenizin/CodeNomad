@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "{date} の録音を削除しますか？この操作は元に戻せません。",
   "voiceRecordings.delete.confirm": "削除",
   "voiceRecordings.error.delete": "この録音を削除できませんでした。",
+  "voiceRecordings.expiry": "録音は30日後に削除されます。",
 }

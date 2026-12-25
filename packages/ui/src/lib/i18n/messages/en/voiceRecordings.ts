@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "Delete the recording of {date}? This cannot be undone.",
   "voiceRecordings.delete.confirm": "Delete",
   "voiceRecordings.error.delete": "This recording could not be deleted.",
+  "voiceRecordings.expiry": "Recordings are deleted after 30 days.",
 }

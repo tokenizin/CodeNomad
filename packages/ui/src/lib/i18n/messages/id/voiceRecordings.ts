@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "Hapus rekaman {date}? Tindakan ini tidak dapat dibatalkan.",
   "voiceRecordings.delete.confirm": "Hapus",
   "voiceRecordings.error.delete": "Rekaman ini tidak dapat dihapus.",
+  "voiceRecordings.expiry": "Rekaman dihapus setelah 30 hari.",
 }

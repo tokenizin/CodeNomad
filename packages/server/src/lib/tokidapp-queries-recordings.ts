@@ -154,6 +154,14 @@ export async function deleteRecording(id: string): Promise<void> {
     .execute()
 }
 
+/** Deletes the older recordings whose audio is on a CodeNomad server; others, such as the portal's, are not ours to expire. */
+export async function deleteServerRecordingsBefore(cutoff: Date): Promise<void> {
+  await getTokidappDb().deleteFrom('TokiDAPPAudioRecording')
+    .where('blobUrl', 'like', '/api/tokidapp/recordings/files/%')
+    .where('createdAt', '<', cutoff)
+    .execute()
+}
+
 export async function deleteRecordingsBySession(sessionId: string): Promise<void> {
   const db = getTokidappDb()
   await db.deleteFrom('TokiDAPPAudioRecording')

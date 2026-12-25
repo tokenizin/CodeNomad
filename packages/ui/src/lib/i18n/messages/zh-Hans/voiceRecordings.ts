@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "要删除 {date} 的录音吗？此操作无法撤销。",
   "voiceRecordings.delete.confirm": "删除",
   "voiceRecordings.error.delete": "无法删除此录音。",
+  "voiceRecordings.expiry": "录音会在 30 天后删除。",
 }

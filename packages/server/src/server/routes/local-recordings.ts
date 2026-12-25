@@ -12,7 +12,7 @@ export interface LocalRecording {
   createdAt: string
 }
 
-const RECORDINGS_DIR = path.join(os.homedir(), ".config", "codenomad", "recordings")
+export const RECORDINGS_DIR = path.join(os.homedir(), ".config", "codenomad", "recordings")
 const META_FILE = path.join(RECORDINGS_DIR, "recordings-meta.json")
 
 function loadAll(): LocalRecording[] {
@@ -47,6 +47,14 @@ export function getLocalRecording(id: string): LocalRecording | undefined {
 /** Every local recording that names this audio file. */
 export function getLocalRecordingsByFile(filename: string): LocalRecording[] {
   return loadAll().filter((r) => r.blobUrl.includes(`/${filename}`))
+}
+
+export function deleteLocalRecordingsBefore(cutoff: Date): number {
+  const recordings = loadAll()
+  // Kept if the date cannot be read
+  const kept = recordings.filter((r) => !(new Date(r.createdAt) < cutoff))
+  if (kept.length < recordings.length) saveAll(kept)
+  return recordings.length - kept.length
 }
 
 export function deleteLocalRecording(id: string): void {

@@ -103,6 +103,7 @@ export function VoiceRecordings(props: { sessionId: string }) {
         <Popover.Portal>
           <Popover.Content class="voice-recordings-popover">
             <Popover.Title class="voice-recordings-title">{t("voiceRecordings.title")}</Popover.Title>
+            <Popover.Description class="voice-recordings-expiry">{t("voiceRecordings.expiry")}</Popover.Description>
             <ul class="voice-recordings-list">
               <For each={recordings()}>
                 {(recording) => (

@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "למחוק את ההקלטה מ-{date}? לא ניתן לבטל פעולה זו.",
   "voiceRecordings.delete.confirm": "מחיקה",
   "voiceRecordings.error.delete": "לא ניתן היה למחוק את ההקלטה הזו.",
+  "voiceRecordings.expiry": "הקלטות נמחקות לאחר 30 יום.",
 }

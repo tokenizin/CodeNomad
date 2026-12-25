@@ -9,4 +9,5 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.message": "{date} को रेकर्डिङ मेटाउने हो? यो कार्य उल्ट्याउन सकिँदैन।",
   "voiceRecordings.delete.confirm": "मेटाउनुहोस्",
   "voiceRecordings.error.delete": "यो रेकर्डिङ मेटाउन सकिएन।",
+  "voiceRecordings.expiry": "रेकर्डिङहरू ३० दिनपछि मेटाइन्छन्।",
 }
