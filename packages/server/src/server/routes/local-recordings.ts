@@ -40,9 +40,18 @@ export function getLocalRecordings(sessionId: string): LocalRecording[] {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
-/** Every session with a local recording that names this audio file. */
-export function getLocalSessionsByFile(filename: string): string[] {
-  return loadAll().filter((r) => r.blobUrl.includes(`/${filename}`)).map((r) => r.sessionId)
+export function getLocalRecording(id: string): LocalRecording | undefined {
+  return loadAll().find((r) => r.id === id)
+}
+
+/** Every local recording that names this audio file. */
+export function getLocalRecordingsByFile(filename: string): LocalRecording[] {
+  return loadAll().filter((r) => r.blobUrl.includes(`/${filename}`))
+}
+
+export function deleteLocalRecording(id: string): void {
+  const recordings = loadAll()
+  if (recordings.some((r) => r.id === id)) saveAll(recordings.filter((r) => r.id !== id))
 }
 
 /**

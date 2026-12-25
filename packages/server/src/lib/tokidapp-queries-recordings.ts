@@ -9,14 +9,12 @@ export async function findRecordingsBySession(sessionId: string) {
     .execute()
 }
 
-/** Every session with a recording that names this audio file, however its URL is written. */
-export async function findSessionsByRecordingFile(filename: string): Promise<string[]> {
-  const rows = await getTokidappDb().selectFrom('TokiDAPPAudioRecording')
+/** Every recording that names this audio file, however its URL is written. */
+export async function findRecordingsByFile(filename: string) {
+  return getTokidappDb().selectFrom('TokiDAPPAudioRecording')
     .where('blobUrl', 'like', `%/${filename}%`)
-    .select('sessionId')
-    .distinct()
+    .select(['id', 'sessionId', 'createdAt'])
     .execute()
-  return rows.map((row) => row.sessionId)
 }
 
 export async function findRecordingById(id: string) {
@@ -148,6 +146,12 @@ export async function endAgentSession(
   } catch (err) {
     console.error('[tokidapp-queries] endAgentSession failed:', (err as Error).message)
   }
+}
+
+export async function deleteRecording(id: string): Promise<void> {
+  await getTokidappDb().deleteFrom('TokiDAPPAudioRecording')
+    .where('id', '=', id)
+    .execute()
 }
 
 export async function deleteRecordingsBySession(sessionId: string): Promise<void> {

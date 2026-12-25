@@ -1,9 +1,10 @@
 import { For, Show, createSignal, onCleanup } from "solid-js"
 import { Popover } from "@kobalte/core/popover"
-import { AudioLines, Loader2, Play } from "lucide-solid"
+import { AudioLines, Loader2, Play, Trash2 } from "lucide-solid"
 import { formatClock } from "../../lib/formatters"
 import { useI18n } from "../../lib/i18n"
 import { showToastNotification } from "../../lib/notifications"
+import { showConfirmDialog } from "../../stores/alerts"
 import { voiceConversationStore } from "./store"
 import type { SessionRecording } from "./types"
 
@@ -56,6 +57,27 @@ export function VoiceRecordings(props: { sessionId: string }) {
     }
   }
 
+  async function remove(recording: SessionRecording) {
+    const confirmed = await showConfirmDialog(t("voiceRecordings.delete.message", { date: when(recording) }), {
+      title: t("voiceRecordings.delete.title"),
+      confirmLabel: t("voiceRecordings.delete.confirm"),
+      variant: "warning",
+    })
+    // The confirmation has closed the list
+    setOpen(true)
+    if (!confirmed) return
+    try {
+      const response = await fetch(`/api/tokidapp/recordings/${encodeURIComponent(recording.id)}`, { method: "DELETE" })
+      // 404: already deleted, for example in another tab
+      if (!response.ok && response.status !== 404) throw new Error(`Not deleted: ${response.status}`)
+      if (playing()?.id === recording.id || loading() === recording.id) stop()
+      voiceConversationStore.removeRecording(recording.id)
+      if (recordings().length === 0) setOpen(false)
+    } catch {
+      showToastNotification({ message: t("voiceRecordings.error.delete"), variant: "error" })
+    }
+  }
+
   function reportFailure() {
     stop()
     showToastNotification({ message: t("voiceRecordings.error.play"), variant: "error" })
@@ -85,20 +107,31 @@ export function VoiceRecordings(props: { sessionId: string }) {
               <For each={recordings()}>
                 {(recording) => (
                   <li class="voice-recordings-item">
-                    <button
-                      type="button"
-                      class="voice-recordings-play"
-                      aria-label={t("voiceRecordings.play", { date: when(recording) })}
-                      onClick={() => void play(recording)}
-                    >
-                      <Show when={loading() === recording.id} fallback={<Play class="h-4 w-4" aria-hidden="true" />}>
-                        <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
-                      </Show>
-                      <span>{when(recording)}</span>
-                      <Show when={recording.durationMs}>
-                        {(durationMs) => <span class="voice-recordings-length">{formatClock(durationMs())}</span>}
-                      </Show>
-                    </button>
+                    <div class="voice-recordings-row">
+                      <button
+                        type="button"
+                        class="voice-recordings-play"
+                        aria-label={t("voiceRecordings.play", { date: when(recording) })}
+                        onClick={() => void play(recording)}
+                      >
+                        <Show when={loading() === recording.id} fallback={<Play class="h-4 w-4" aria-hidden="true" />}>
+                          <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
+                        </Show>
+                        <span>{when(recording)}</span>
+                        <Show when={recording.durationMs}>
+                          {(durationMs) => <span class="voice-recordings-length">{formatClock(durationMs())}</span>}
+                        </Show>
+                      </button>
+                      <button
+                        type="button"
+                        class="voice-recordings-delete"
+                        aria-label={t("voiceRecordings.delete.label", { date: when(recording) })}
+                        title={t("voiceRecordings.delete.title")}
+                        onClick={() => void remove(recording)}
+                      >
+                        <Trash2 class="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
                     <Show when={playing()?.id === recording.id && playing()}>
                       {(current) => (
                         <audio

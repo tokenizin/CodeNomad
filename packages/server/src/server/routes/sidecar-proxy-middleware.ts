@@ -13,7 +13,7 @@
  *   - POST/GET/DELETE /api/tokidapp/orchestrator (direct DB call)
  *   - GET/POST/PUT /api/tokidapp/approvals (direct DB call)
  *   - GET /api/tokidapp/files/proxy (blob proxy)
- *   - POST/GET /api/tokidapp/recordings/* (local storage)
+ *   - POST/GET/DELETE /api/tokidapp/recordings/* (local storage)
  *
  * All other /api/tokidapp/* routes proxy to the sidecar with fallback.
  */
