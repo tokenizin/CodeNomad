@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "Löschen",
   "voiceRecordings.error.delete": "Diese Aufzeichnung konnte nicht gelöscht werden.",
   "voiceRecordings.expiry": "Aufzeichnungen werden nach 30 Tagen gelöscht.",
+  "voiceRecordings.notice.title": "Sprachgespräche werden aufgezeichnet",
+  "voiceRecordings.notice.message": "Deine Stimme und die des Assistenten werden aufgezeichnet und auf dem Server gespeichert. Aufzeichnungen werden nach 30 Tagen gelöscht; du kannst sie auch früher löschen.",
+  "voiceRecordings.notice.confirm": "Starten",
 }

@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "Hapus",
   "voiceRecordings.error.delete": "Rekaman ini tidak dapat dihapus.",
   "voiceRecordings.expiry": "Rekaman dihapus setelah 30 hari.",
+  "voiceRecordings.notice.title": "Percakapan suara direkam",
+  "voiceRecordings.notice.message": "Suara Anda dan suara asisten direkam dan disimpan di server. Rekaman dihapus setelah 30 hari, dan Anda dapat menghapusnya lebih awal.",
+  "voiceRecordings.notice.confirm": "Mulai",
 }

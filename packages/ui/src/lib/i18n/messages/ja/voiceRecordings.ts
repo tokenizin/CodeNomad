@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "削除",
   "voiceRecordings.error.delete": "この録音を削除できませんでした。",
   "voiceRecordings.expiry": "録音は30日後に削除されます。",
+  "voiceRecordings.notice.title": "音声会話は録音されます",
+  "voiceRecordings.notice.message": "あなたとアシスタントの音声は録音され、サーバーに保存されます。録音は30日後に削除されます。それより前に自分で削除することもできます。",
+  "voiceRecordings.notice.confirm": "開始",
 }

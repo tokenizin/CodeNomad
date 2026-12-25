@@ -10,4 +10,7 @@ export const voiceRecordingsMessages = {
   "voiceRecordings.delete.confirm": "Supprimer",
   "voiceRecordings.error.delete": "Impossible de supprimer cet enregistrement.",
   "voiceRecordings.expiry": "Les enregistrements sont supprimés après 30 jours.",
+  "voiceRecordings.notice.title": "Les conversations vocales sont enregistrées",
+  "voiceRecordings.notice.message": "Votre voix et celle de l’assistant sont enregistrées et conservées sur le serveur. Les enregistrements sont supprimés après 30 jours et vous pouvez les supprimer plus tôt.",
+  "voiceRecordings.notice.confirm": "Démarrer",
 }
