@@ -33,12 +33,6 @@
         "baseURL": "http://localhost:11434/v1"
       },
       "models": {
-        "gemma4:latest": {
-          "id": "gemma4:latest",
-          "name": "Gemma 4 8B (local)",
-          "tool_call": true,
-          "reasoning": true
-        },
         "gemma4:26b": {
           "id": "gemma4:26b",
           "name": "Gemma 4 26B (local · vision/creative_3d · 262K · multimodal)",
@@ -68,7 +62,8 @@
           "attachment": true,
           "modalities": {
             "input": [
-              "text"
+              "text",
+              "image"
             ],
             "output": [
               "text"
@@ -83,32 +78,32 @@
         "hermes3:latest": {
           "id": "hermes3:latest",
           "name": "Hermes 3 8B (local)",
-          "tool_call": true
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
         },
         "llama3.2:latest": {
           "id": "llama3.2:latest",
           "name": "Llama 3.2 3B (local)",
-          "tool_call": true
-        },
-        "glm-ocr:latest": {
-          "id": "glm-ocr:latest",
-          "name": "GLM OCR 1.1B (local, vision)",
           "tool_call": true,
-          "attachment": true,
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
           }
         },
         "tokenizin/concierge-web2.5:latest": {
           "id": "tokenizin/concierge-web2.5:latest",
           "name": "TokiDAPP Concierge 3.2B (local)",
-          "tool_call": true
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
         },
         "minimax-m2.7:cloud": {
           "id": "minimax-m2.7:cloud",
@@ -130,22 +125,9 @@
             "output": [
               "text"
             ]
-          }
-        },
-        "qwen3-vl:235b-a22b-thinking-bf16-pinned": {
-          "id": "qwen3-vl:235b-a22b-thinking-bf16-pinned",
-          "name": "Qwen3 VL 235B A22B Thinking (pinned)",
-          "tool_call": true,
-          "reasoning": true,
-          "attachment": true,
-          "modalities": {
-            "input": [
-              "text",
-              "image"
-            ],
-            "output": [
-              "text"
-            ]
+          },
+          "limit": {
+            "context": 131072
           }
         },
         "qwen3.6:latest": {
@@ -162,11 +144,95 @@
             "output": [
               "text"
             ]
+          },
+          "limit": {
+            "context": 262144
           }
         },
-        "qwen3.8-flash-next:125b-a6b-q4_K_M": {
-          "id": "qwen3.8-flash-next:125b-a6b-q4_K_M",
-          "name": "Qwen3.8 Flash Next 125B A6B Q4_K_M (local)",
+        "ornith:latest": {
+          "id": "ornith:latest",
+          "name": "Ornith 1.0 (vision fallback)",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": false,
+          "limit": {
+            "context": 262144
+          }
+        },
+        "MedAIBase/PaddleOCR-VL:0.9b": {
+          "id": "MedAIBase/PaddleOCR-VL:0.9b",
+          "name": "MedAIBase/PaddleOCR-VL:0.9b",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "MedAIBase/Qwen3-VL-Reranker:2b": {
+          "id": "MedAIBase/Qwen3-VL-Reranker:2b",
+          "name": "MedAIBase/Qwen3-VL-Reranker:2b",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 262144
+          }
+        },
+        "all-minilm:33m": {
+          "id": "all-minilm:33m",
+          "name": "all-minilm:33m",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 512
+          }
+        },
+        "deepseek-r1:32b": {
+          "id": "deepseek-r1:32b",
+          "name": "deepseek-r1:32b",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "embeddinggemma-2:740m": {
+          "id": "embeddinggemma-2:740m",
+          "name": "embeddinggemma-2:740m",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "audio"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144
+          }
+        },
+        "glm-5.2:cloud": {
+          "name": "glm-5.2:cloud",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": false,
+          "limit": {
+            "context": 1048576,
+            "output": 262144,
+            "input": 1048576
+          }
+        },
+        "inkling-2-mini:latest": {
+          "id": "inkling-2-mini:latest",
+          "name": "inkling-2-mini:latest",
           "tool_call": true,
           "reasoning": true,
           "attachment": true,
@@ -178,23 +244,265 @@
             "output": [
               "text"
             ]
+          },
+          "limit": {
+            "context": 1048576
           }
         },
-        "ornith:latest": {
-          "id": "ornith:latest",
-          "name": "Ornith 1.0 (vision fallback)",
+        "kimi-k2.7-code:cloud": {
+          "name": "kimi-k2.7-code:cloud",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "limit": {
+            "context": 262144,
+            "output": 262144,
+            "input": 262144
+          }
+        },
+        "llama3.1:70b-instruct-q4_K_M": {
+          "id": "llama3.1:70b-instruct-q4_K_M",
+          "name": "llama3.1:70b-instruct-q4_K_M",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "llama3.1:8b": {
+          "id": "llama3.1:8b",
+          "name": "llama3.1:8b",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "llama3.1:latest": {
+          "id": "llama3.1:latest",
+          "name": "llama3.1:latest",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "llama3.3:70b": {
+          "id": "llama3.3:70b",
+          "name": "llama3.3:70b",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "minicpm-v4.6:1b": {
+          "id": "minicpm-v4.6:1b",
+          "name": "minicpm-v4.6:1b",
           "tool_call": true,
           "reasoning": true,
           "attachment": true,
           "modalities": {
             "input": [
               "text",
-              "image",
-              "pdf"
+              "image"
             ],
             "output": [
               "text"
             ]
+          },
+          "limit": {
+            "context": 262144
+          }
+        },
+        "muse-glimmer-1.5:30b-mlx-bf16": {
+          "id": "muse-glimmer-1.5:30b-mlx-bf16",
+          "name": "muse-glimmer-1.5:30b-mlx-bf16",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          }
+        },
+        "muse-glimmer:latest": {
+          "id": "muse-glimmer:latest",
+          "name": "muse-glimmer:latest",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 131072
+          }
+        },
+        "nemotron-3-super:cloud": {
+          "name": "nemotron-3-super:cloud",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": false,
+          "limit": {
+            "context": 262144,
+            "output": 262144,
+            "input": 262144
+          }
+        },
+        "nomic-embed-text:latest": {
+          "id": "nomic-embed-text:latest",
+          "name": "nomic-embed-text:latest",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 2048
+          }
+        },
+        "qwen2.5:14b": {
+          "id": "qwen2.5:14b",
+          "name": "qwen2.5:14b",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 32768
+          }
+        },
+        "qwen2.5:72b-instruct-q4_K_M": {
+          "id": "qwen2.5:72b-instruct-q4_K_M",
+          "name": "qwen2.5:72b-instruct-q4_K_M",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 32768
+          }
+        },
+        "qwen2.5:7b": {
+          "id": "qwen2.5:7b",
+          "name": "qwen2.5:7b",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 32768
+          }
+        },
+        "qwen2.5vl:7b": {
+          "id": "qwen2.5vl:7b",
+          "name": "qwen2.5vl:7b",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 128000
+          }
+        },
+        "qwen3:8b": {
+          "id": "qwen3:8b",
+          "name": "qwen3:8b",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": false,
+          "limit": {
+            "context": 40960
+          }
+        },
+        "qwen4-max:latest": {
+          "id": "qwen4-max:latest",
+          "name": "qwen4-max:latest",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          }
+        },
+        "qwen4:latest": {
+          "id": "qwen4:latest",
+          "name": "qwen4:latest",
+          "tool_call": true,
+          "reasoning": true,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1048576
+          }
+        },
+        "qwen:latest": {
+          "id": "qwen:latest",
+          "name": "qwen:latest",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 32768
+          }
+        },
+        "starworld-design-advisor:latest": {
+          "id": "starworld-design-advisor:latest",
+          "name": "starworld-design-advisor:latest",
+          "tool_call": false,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
+          }
+        },
+        "test-advisor:latest": {
+          "id": "test-advisor:latest",
+          "name": "test-advisor:latest",
+          "tool_call": true,
+          "reasoning": false,
+          "attachment": false,
+          "limit": {
+            "context": 131072
           }
         }
       }

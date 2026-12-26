@@ -7,6 +7,8 @@ import { collectCodeNomadMonitor, fetchCodeNomadThread, type CodeNomadCollectorD
 import { collectNomadWorksMonitor, fetchNomadWorksThread } from "./collectors/nomadworks.js"
 import { collectOpenCodeMonitor, fetchOpenCodeThread, type OpenCodeCollectorDeps } from "./collectors/opencode.js"
 import type { CollectorResult } from "./collectors/shared.js"
+import { inboxFrom } from "./collectors/inbox.js"
+import type { PendingAsk } from "../local-engine/pending-asks.js"
 import type {
   ChannelConversation,
   ChannelMessage,
@@ -22,6 +24,7 @@ export class ChannelMonitorService {
     channels: [],
     conversations: [],
     alerts: [],
+    inbox: [],
   }
 
   private timer: ReturnType<typeof setInterval> | null = null
@@ -39,6 +42,8 @@ export class ChannelMonitorService {
       opencode?: OpenCodeCollectorDeps
       /** NomadWorks task lanes on disk. Defaults on. */
       nomadworks?: boolean
+      /** Asks agents are waiting on a person for, right now. Omitted → inbox stays empty. */
+      pendingAsks?: () => PendingAsk[]
     },
   ) {}
 
@@ -78,6 +83,7 @@ export class ChannelMonitorService {
         channels: [...ultron.channels, ...wa.channels, ...extras.flatMap((r) => r.channels)],
         conversations,
         alerts,
+        inbox: this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : [],
       }
 
       this.snapshot = next

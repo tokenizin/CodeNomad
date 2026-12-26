@@ -27,6 +27,11 @@
   flex: 1 1 auto;
 }
 
+.monitor-column .monitor-section[data-pane="inbox"] {
+  flex: 0 1 30%;
+  border-top: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
+}
+
 .monitor-column .monitor-section[data-pane="alerts"] {
   flex: 0 1 38%;
   border-top: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
@@ -131,6 +136,7 @@
   .monitor-panel-body[data-pane="channels"] .monitor-section[data-pane="channels"],
   .monitor-panel-body[data-pane="conversations"] .monitor-section[data-pane="conversations"],
   .monitor-panel-body[data-pane="transcript"] .monitor-section[data-pane="transcript"],
+  .monitor-panel-body[data-pane="inbox"] .monitor-section[data-pane="inbox"],
   .monitor-panel-body[data-pane="alerts"] .monitor-section[data-pane="alerts"] {
     display: block;
   }
@@ -143,6 +149,7 @@
 
   .monitor-touch,
   .monitor-chip,
+  .monitor-inbox-row,
   .monitor-conversation-row {
     min-height: 44px;
   }
