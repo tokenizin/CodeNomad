@@ -66,6 +66,7 @@ import { registerChannelMonitorRoutes } from "./routes/channel-monitor.js"
 import { ChannelMonitorService } from "../monitor/service.js"
 import { LocalEngineStore } from "../local-engine/store.js"
 import { activeRuns } from "./routes/local-engine-process.js"
+import { pendingAsks } from "../local-engine/pending-asks.js"
 import replyFrom from "@fastify/reply-from"
 import { sendUnauthorized, wantsHtml } from "../auth/http-auth.js"
 import { tryBootstrapCloudflareAccessSession } from "../auth/auth-provider.js"
@@ -286,6 +287,7 @@ export function createHttpServer(deps: HttpServerDeps) {
     notifyRegistry,
     logger: deps.logger.child({ component: "channel-monitor" }),
     codenomad: { store: localEngineStore, isRunning: (id) => activeRuns.has(id) },
+    pendingAsks: () => pendingAsks.list(),
     opencode: {
       listWorkspaces: () => deps.workspaceManager.list(),
       getPort: (id) => deps.workspaceManager.getInstancePort(id),

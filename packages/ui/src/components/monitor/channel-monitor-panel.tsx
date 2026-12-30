@@ -12,9 +12,11 @@ import {
 } from "../../stores/channel-monitor"
 import "../../styles/panels/monitor.css"
 import "../../styles/panels/monitor-layout.css"
+import "../../styles/panels/monitor-inbox.css"
 
-type Pane = "channels" | "conversations" | "transcript" | "alerts"
-const PANES: Pane[] = ["channels", "conversations", "transcript", "alerts"]
+type Pane = "inbox" | "conversations" | "transcript" | "alerts"
+/** Four tabs on small screens. Channels is shown beside them on wide screens. */
+const PANES: Pane[] = ["conversations", "inbox", "transcript", "alerts"]
 const KNOWN_SOURCES = ["ultron", "wa", "codenomad", "nomadworks", "opencode"]
 
 function formatTime(value?: string | null): string {
@@ -32,6 +34,7 @@ export function ChannelMonitorPanel() {
   const conversations = createMemo(() => snapshot()?.conversations ?? [])
   const channels = createMemo(() => snapshot()?.channels ?? [])
   const alerts = createMemo(() => snapshot()?.alerts ?? [])
+  const inbox = createMemo(() => snapshot()?.inbox ?? [])
   const selected = createMemo(() => conversations().find((row) => row.id === selectedConversationId()) ?? null)
 
   const sources = createMemo(() => {
@@ -45,6 +48,7 @@ export function ChannelMonitorPanel() {
   const sourceLabel = (source: string) => (KNOWN_SOURCES.includes(source) ? t(`monitor.source.${source}` as never) : source)
   const healthLabel = (health: string) => t(`monitor.health.${health}` as never)
   const paneLabel = (id: Pane) => t(`monitor.sections.${id}` as never)
+  const titleOf = (conversationId: string) => conversations().find((row) => row.id === conversationId)?.title ?? t("monitor.inbox.unknownAgent")
 
   const openConversation = (id: string) => {
     void loadThread(id)
@@ -80,6 +84,9 @@ export function ChannelMonitorPanel() {
               <Show when={id === "alerts" && alerts().length > 0}>
                 <span class="monitor-badge ml-1">{alerts().length}</span>
               </Show>
+              <Show when={id === "inbox" && inbox().length > 0}>
+                <span class="monitor-badge ml-1" data-testid="inbox-count">{inbox().length}</span>
+              </Show>
             </button>
           )}
         </For>
@@ -103,6 +110,23 @@ export function ChannelMonitorPanel() {
                 </div>
               )}
             </For>
+          </section>
+
+          <section class="monitor-section" data-pane="inbox" aria-label={t("monitor.sections.inbox")}>
+            <p class="monitor-muted mb-2">{t("monitor.sections.inbox")}</p>
+            <Show when={inbox().length > 0} fallback={<p class="monitor-muted">{t("monitor.inbox.empty")}</p>}>
+              <For each={inbox()}>
+                {(item) => (
+                  <button type="button" class="monitor-inbox-row" data-kind={item.kind} onClick={() => openConversation(item.conversationId)}>
+                    <strong class="text-sm break-words">{titleOf(item.conversationId)}</strong>
+                    <p class="text-xs mt-1 break-words">
+                      {item.kind === "permission" ? t("monitor.inbox.permission") : t("monitor.inbox.question")}
+                    </p>
+                    <p class="monitor-muted mt-1">{t("monitor.inbox.since", { time: formatTime(item.since) })}</p>
+                  </button>
+                )}
+              </For>
+            </Show>
           </section>
 
           <section class="monitor-section" data-pane="alerts" aria-label={t("monitor.sections.alerts")}>

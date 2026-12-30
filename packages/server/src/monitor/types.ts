@@ -47,11 +47,21 @@ export interface MonitorAlert {
   source?: ChannelSource
 }
 
+/** An agent that is waiting for a person. The text of the request is never copied here: only what kind of answer it needs. */
+export interface InboxItem {
+  id: string
+  /** The conversation the request belongs to, so the page can link to it. */
+  conversationId: string
+  kind: "permission" | "question"
+  since: string
+}
+
 export interface MonitorSnapshot {
   updatedAt: number
   channels: ChannelStatusRow[]
   conversations: ChannelConversation[]
   alerts: MonitorAlert[]
+  inbox: InboxItem[]
 }
 
 export interface MonitorConversationsResponse {

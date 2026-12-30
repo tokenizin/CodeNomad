@@ -36,3 +36,7 @@ models/
 !packages/server/resources/git-graph/node_modules/**
 !packages/server/resources/git-graph/out/
 !packages/server/resources/git-graph/out/**
+
+# Local-only runtime credential state (2026-12-26): scrypt hash + salt for the
+# built-in server login. Generated/updated at runtime, never committed.
+packages/server/config/auth.json

@@ -30,6 +30,7 @@ async function refreshMonitor() {
         channels: payload.channels ?? [],
         conversations: payload.conversations ?? [],
         alerts: payload.alerts ?? [],
+        inbox: payload.inbox ?? [],
       })
     })
     .catch((error) => {

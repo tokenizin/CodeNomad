@@ -1,0 +1,25 @@
+/*
+ * Agent inbox rows: agents waiting for a person. Square corners, like the other dense panels.
+ * A permission request uses the gold accent; a question uses the plain hairline.
+ */
+
+.monitor-inbox-row {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
+  background: transparent;
+  color: inherit;
+  padding: 0.5rem;
+  margin-bottom: 0.5rem;
+  cursor: pointer;
+}
+
+.monitor-inbox-row[data-kind="permission"] {
+  border-color: var(--sw-hairline-gold, rgba(212, 175, 55, 0.28));
+}
+
+.monitor-inbox-row:focus-visible {
+  outline: 2px solid var(--sw-gold, #d4af37);
+  outline-offset: 2px;
+}
