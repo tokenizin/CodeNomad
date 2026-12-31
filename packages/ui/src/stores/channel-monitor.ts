@@ -49,15 +49,27 @@ function refreshMonitor() {
 
 async function loadThread(conversationId: string) {
   setSelectedConversationId(conversationId)
+  setThreadMessages([])
   setThreadLoading(true)
+  await readThread(conversationId)
+  if (selectedConversationId() === conversationId) setThreadLoading(false)
+}
+
+/** Reads the open thread, or reads it again after its conversation moved on. Messages already shown keep their place. */
+async function readThread(conversationId: string) {
   try {
-    const payload = await serverApi.fetchMonitorThread(conversationId)
-    setThreadMessages(payload.messages ?? [])
+    const next = (await serverApi.fetchMonitorThread(conversationId)).messages ?? []
+    // Another conversation may have been opened while this one was read.
+    if (selectedConversationId() !== conversationId) return
+    setThreadMessages((prev) => {
+      const shown = new Map(prev.map((message) => [message.id, message]))
+      return next.map((message) => {
+        const same = shown.get(message.id)
+        return same && same.content === message.content && same.role === message.role ? same : message
+      })
+    })
   } catch (error) {
     log.warn("Failed to load monitor thread", error)
-    setThreadMessages([])
-  } finally {
-    setThreadLoading(false)
   }
 }
 
@@ -94,4 +106,5 @@ export {
   closeChannelMonitorTab,
   refreshMonitor,
   loadThread,
+  readThread,
 }

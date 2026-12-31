@@ -2,60 +2,69 @@ import { For, Show, createMemo, createSignal } from "solid-js"
 import { ArrowLeft, Loader2, Radio } from "lucide-solid"
 import { useI18n } from "../../lib/i18n"
 import { nestRows } from "../../lib/monitor-tree"
-import { MonitorRequestCard } from "./monitor-request-card"
+import { MONITOR_SOURCES } from "../../lib/monitor-overview"
+import { formatMonitorTime, sourceKey } from "./monitor-labels"
+import { MonitorOverviewPane, type OverviewPlace } from "./monitor-overview"
+import { MonitorTranscript } from "./monitor-transcript"
 import {
   loadThread,
   loading,
   refreshMonitor,
   selectedConversationId,
   snapshot,
-  threadLoading,
-  threadMessages,
 } from "../../stores/channel-monitor"
 import "../../styles/panels/monitor.css"
 import "../../styles/panels/monitor-layout.css"
 import "../../styles/panels/monitor-inbox.css"
+import "../../styles/panels/monitor-overview.css"
+import "../../styles/panels/monitor-blocks.css"
 
-type Pane = "inbox" | "conversations" | "transcript" | "alerts"
-/** Four tabs on small screens. Channels is shown beside them on wide screens. */
-const PANES: Pane[] = ["conversations", "inbox", "transcript", "alerts"]
-const KNOWN_SOURCES = ["ultron", "wa", "codenomad", "nomadworks", "opencode"]
-
-function formatTime(value?: string | null): string {
-  if (!value) return ""
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ""
-  return date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+type View = "overview" | "list"
+type Pane = "overview" | "inbox" | "conversations" | "transcript" | "alerts"
+/** Tabs on small screens. On wide ones a view's panes are side by side, with the channels beside the list. */
+const PANES: Record<View, Pane[]> = {
+  overview: ["overview", "inbox", "alerts"],
+  list: ["conversations", "inbox", "transcript", "alerts"],
 }
 
 export function ChannelMonitorPanel() {
   const { t } = useI18n()
-  const [pane, setPane] = createSignal<Pane>("conversations")
+  const [view, setView] = createSignal<View>("overview")
+  const [pane, setPane] = createSignal<Pane>("overview")
+  const [place, setPlace] = createSignal<OverviewPlace>({})
   const [sourceFilter, setSourceFilter] = createSignal<string>("all")
 
   const conversations = createMemo(() => snapshot()?.conversations ?? [])
   const channels = createMemo(() => snapshot()?.channels ?? [])
   const alerts = createMemo(() => snapshot()?.alerts ?? [])
   const inbox = createMemo(() => snapshot()?.inbox ?? [])
-  const selected = createMemo(() => conversations().find((row) => row.id === selectedConversationId()) ?? null)
-
-  /** The open requests of the selected conversation. Ids, so an update does not redraw a card someone is filling in. */
-  const requestIds = createMemo(() => inbox().filter((item) => item.conversationId === selectedConversationId()).map((item) => item.id))
 
   const sources = createMemo(() => {
     const present = new Set([...channels().map((row) => row.source), ...conversations().map((row) => row.source)])
-    return KNOWN_SOURCES.filter((source) => present.has(source as never))
+    return MONITOR_SOURCES.filter((source) => present.has(source as never))
   })
   const visibleConversations = createMemo(() =>
     nestRows(sourceFilter() === "all" ? conversations() : conversations().filter((row) => row.source === sourceFilter())),
   )
 
-  const sourceLabel = (source: string) => (KNOWN_SOURCES.includes(source) ? t(`monitor.source.${source}` as never) : source)
+  const sourceLabel = (source: string) => (MONITOR_SOURCES.includes(source) ? t(sourceKey(source)) : source)
   const healthLabel = (health: string) => t(`monitor.health.${health}` as never)
   const paneLabel = (id: Pane) => t(`monitor.sections.${id}` as never)
   const titleOf = (conversationId: string) => conversations().find((row) => row.id === conversationId)?.title ?? t("monitor.inbox.unknownAgent")
 
+  const showView = (next: View) => {
+    setView(next)
+    setPane(PANES[next][0]!)
+  }
+
+  const goTo = (next: OverviewPlace) => {
+    if (next.conversationId && next.conversationId !== selectedConversationId()) void loadThread(next.conversationId)
+    setPlace(next)
+    setPane("overview")
+  }
+
   const openConversation = (id: string) => {
+    if (view() === "overview") return goTo({ source: id.split(":")[0], conversationId: id })
     void loadThread(id)
     setPane("transcript")
   }
@@ -63,6 +72,7 @@ export function ChannelMonitorPanel() {
   /** Shows the conversations of the channel an alert is about. */
   const openAlert = (source?: string) => {
     if (!source) return
+    if (view() === "overview") return goTo({ source })
     setSourceFilter(source)
     setPane("conversations")
   }
@@ -74,6 +84,15 @@ export function ChannelMonitorPanel() {
           <Radio class="h-4 w-4 shrink-0 text-[var(--sw-gold,#d4af37)]" aria-hidden="true" />
           <h1 class="monitor-panel-title truncate">{t("monitor.title")}</h1>
         </div>
+        <div class="monitor-views" role="group" aria-label={t("monitor.view.label")}>
+          <For each={["overview", "list"] as const}>
+            {(id) => (
+              <button type="button" class="monitor-chip" data-active={view() === id} aria-pressed={view() === id} onClick={() => showView(id)}>
+                {t(`monitor.view.${id}`)}
+              </button>
+            )}
+          </For>
+        </div>
         <button type="button" class="btn-secondary text-xs monitor-touch" disabled={loading()} onClick={() => void refreshMonitor()}>
           <Show when={loading()} fallback={t("monitor.refresh")}>
             <Loader2 class="h-3.5 w-3.5 animate-spin inline-block" />
@@ -82,7 +101,7 @@ export function ChannelMonitorPanel() {
       </header>
 
       <nav class="monitor-tabs" role="tablist" aria-label={t("monitor.title")}>
-        <For each={PANES}>
+        <For each={PANES[view()]}>
           {(id) => (
             <button
               type="button"
@@ -104,7 +123,7 @@ export function ChannelMonitorPanel() {
         </For>
       </nav>
 
-      <div class="monitor-panel-body" data-pane={pane()}>
+      <div class="monitor-panel-body" data-view={view()} data-pane={pane()}>
         <div class="monitor-column" data-column="side">
           <section class="monitor-section" data-pane="channels" aria-label={t("monitor.sections.channels")}>
             <p class="monitor-muted mb-2">{t("monitor.sections.channels")}</p>
@@ -134,7 +153,7 @@ export function ChannelMonitorPanel() {
                     <p class="text-xs mt-1 break-words">
                       {item.kind === "permission" ? t("monitor.inbox.permission") : t("monitor.inbox.question")}
                     </p>
-                    <p class="monitor-muted mt-1">{t("monitor.inbox.since", { time: formatTime(item.since) })}</p>
+                    <p class="monitor-muted mt-1">{t("monitor.inbox.since", { time: formatMonitorTime(item.since) })}</p>
                   </button>
                 )}
               </For>
@@ -162,94 +181,70 @@ export function ChannelMonitorPanel() {
           </section>
         </div>
 
-        <section class="monitor-section" data-pane="conversations" aria-label={t("monitor.sections.conversations")}>
-          <p class="monitor-muted mb-2">{t("monitor.sections.conversations")}</p>
-          <Show when={sources().length > 1}>
-            <div class="monitor-filters" role="group" aria-label={t("monitor.filter.label")}>
-              <For each={["all", ...sources()]}>
-                {(source) => (
+        <Show when={view() === "list"} fallback={<MonitorOverviewPane place={place()} onGo={goTo} />}>
+          <section class="monitor-section" data-pane="conversations" aria-label={t("monitor.sections.conversations")}>
+            <p class="monitor-muted mb-2">{t("monitor.sections.conversations")}</p>
+            <Show when={sources().length > 1}>
+              <div class="monitor-filters" role="group" aria-label={t("monitor.filter.label")}>
+                <For each={["all", ...sources()]}>
+                  {(source) => (
+                    <button
+                      type="button"
+                      class="monitor-chip"
+                      data-active={sourceFilter() === source}
+                      aria-pressed={sourceFilter() === source}
+                      onClick={() => setSourceFilter(source)}
+                    >
+                      {source === "all" ? t("monitor.filter.all") : sourceLabel(source)}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
+            <Show
+              when={visibleConversations().length > 0}
+              fallback={<p class="monitor-muted">{t("monitor.emptyConversations")}</p>}
+            >
+              <For each={visibleConversations()}>
+                {({ row, depth }) => (
                   <button
                     type="button"
-                    class="monitor-chip"
-                    data-active={sourceFilter() === source}
-                    aria-pressed={sourceFilter() === source}
-                    onClick={() => setSourceFilter(source)}
+                    class="monitor-conversation-row"
+                    data-waiting={row.status === "waiting"}
+                    style={{ "--monitor-depth": Math.min(depth, 3) }}
+                    data-selected={selectedConversationId() === row.id}
+                    onClick={() => openConversation(row.id)}
                   >
-                    {source === "all" ? t("monitor.filter.all") : sourceLabel(source)}
+                    <div class="flex items-center justify-between gap-2">
+                      <strong class="text-sm truncate min-w-0">{row.title}</strong>
+                      <Show when={(row.unreadCount ?? 0) > 0}>
+                        <span class="monitor-badge shrink-0">{row.unreadCount}</span>
+                      </Show>
+                    </div>
+                    <p class="monitor-muted mt-1 break-words">
+                      {sourceLabel(row.source)} · {row.channel}
+                      <Show when={row.status}> · {row.status}</Show>
+                      <Show when={formatMonitorTime(row.lastMessageAt)}> · {formatMonitorTime(row.lastMessageAt)}</Show>
+                    </p>
+                    <Show when={row.preview}>
+                      <p class="text-xs mt-1 truncate">{row.preview}</p>
+                    </Show>
                   </button>
                 )}
               </For>
-            </div>
-          </Show>
-          <Show
-            when={visibleConversations().length > 0}
-            fallback={<p class="monitor-muted">{t("monitor.emptyConversations")}</p>}
-          >
-            <For each={visibleConversations()}>
-              {({ row, depth }) => (
-                <button
-                  type="button"
-                  class="monitor-conversation-row"
-                  data-waiting={row.status === "waiting"}
-                  style={{ "--monitor-depth": Math.min(depth, 3) }}
-                  data-selected={selectedConversationId() === row.id}
-                  onClick={() => openConversation(row.id)}
-                >
-                  <div class="flex items-center justify-between gap-2">
-                    <strong class="text-sm truncate min-w-0">{row.title}</strong>
-                    <Show when={(row.unreadCount ?? 0) > 0}>
-                      <span class="monitor-badge shrink-0">{row.unreadCount}</span>
-                    </Show>
-                  </div>
-                  <p class="monitor-muted mt-1 break-words">
-                    {sourceLabel(row.source)} · {row.channel}
-                    <Show when={row.status}> · {row.status}</Show>
-                    <Show when={formatTime(row.lastMessageAt)}> · {formatTime(row.lastMessageAt)}</Show>
-                  </p>
-                  <Show when={row.preview}>
-                    <p class="text-xs mt-1 truncate">{row.preview}</p>
-                  </Show>
-                </button>
-              )}
-            </For>
-          </Show>
-        </section>
+            </Show>
+          </section>
 
-        <section class="monitor-section" data-pane="transcript" aria-label={t("monitor.sections.transcript")}>
-          <div class="flex items-center gap-2 mb-2">
-            <button type="button" class="monitor-back monitor-touch" onClick={() => setPane("conversations")} aria-label={t("monitor.back")}>
-              <ArrowLeft class="h-4 w-4" aria-hidden="true" />
-            </button>
-            <p class="monitor-muted">{t("monitor.sections.transcript")}</p>
-          </div>
-          <For each={requestIds()}>{(id) => <MonitorRequestCard id={id} />}</For>
-          <Show when={selected()} fallback={<Show when={requestIds().length === 0}><p class="monitor-muted">{t("monitor.pickConversation")}</p></Show>}>
-            {(conv) => (
-              <>
-                <p class="text-sm font-medium mb-2 break-words">{conv().title}</p>
-                <Show when={threadLoading()}>
-                  <Loader2 class="h-4 w-4 animate-spin" aria-hidden="true" />
-                </Show>
-                <div class="monitor-transcript">
-                  <Show when={!threadLoading() && threadMessages().length === 0}>
-                    <p class="monitor-muted">{t("monitor.emptyThread")}</p>
-                  </Show>
-                  <For each={threadMessages()}>
-                    {(message) => (
-                      <div class="monitor-message-row" data-role={message.role}>
-                        <p class="monitor-muted">
-                          {message.role}
-                          <Show when={formatTime(message.at)}> · {formatTime(message.at)}</Show>
-                        </p>
-                        <p class="text-sm whitespace-pre-wrap break-words">{message.content}</p>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </>
-            )}
-          </Show>
-        </section>
+          <section class="monitor-section" data-pane="transcript" aria-label={t("monitor.sections.transcript")}>
+            <div class="flex items-center gap-2 mb-2">
+              <button type="button" class="monitor-back monitor-touch" onClick={() => setPane("conversations")} aria-label={t("monitor.back")}>
+                <ArrowLeft class="h-4 w-4" aria-hidden="true" />
+              </button>
+              <p class="monitor-muted">{t("monitor.sections.transcript")}</p>
+            </div>
+            <MonitorTranscript />
+          </section>
+        </Show>
       </div>
     </div>
   )

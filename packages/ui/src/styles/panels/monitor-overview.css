@@ -1,0 +1,94 @@
+/* Channel monitor overview: channels as blocks, the sessions in one, then one session. One colour per state at every level. */
+
+.monitor-panel {
+  --monitor-needs-you: var(--sw-brand-bright);
+  --monitor-stuck: var(--status-error);
+  --monitor-working: var(--status-success);
+  --monitor-quiet: var(--sw-text-muted);
+}
+
+.monitor-panel [data-state="needsYou"] { --monitor-state: var(--monitor-needs-you); }
+.monitor-panel [data-state="stuck"] { --monitor-state: var(--monitor-stuck); }
+.monitor-panel [data-state="working"] { --monitor-state: var(--monitor-working); }
+.monitor-panel [data-state="quiet"] { --monitor-state: var(--monitor-quiet); }
+
+.monitor-views {
+  display: flex;
+  gap: 0.25rem;
+  margin-inline-start: auto;
+}
+
+.monitor-panel-body[data-view="overview"] {
+  grid-template-columns: minmax(200px, 280px) minmax(0, 1fr);
+}
+
+/* The blocks show each channel's health, so its cards are not repeated beside them. */
+.monitor-panel-body[data-view="overview"] .monitor-section[data-pane="channels"] {
+  display: none;
+}
+
+.monitor-section[data-pane="overview"] {
+  border-right: 0;
+  padding: 0.75rem 1rem;
+}
+
+.monitor-path {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-bottom: 0.75rem;
+  font-size: var(--font-size-sm);
+}
+
+.monitor-path-step {
+  color: var(--sw-text-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.monitor-path-here {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.monitor-path-here:focus {
+  outline: none;
+}
+
+.monitor-path-step:focus-visible,
+.monitor-block:focus-visible {
+  outline: 2px solid var(--sw-brand);
+  outline-offset: 2px;
+}
+
+.monitor-group-name {
+  margin: 0.75rem 0 0.375rem;
+  color: var(--sw-text-muted);
+  font-size: var(--font-size-xs);
+}
+
+.monitor-blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 0.5rem;
+}
+
+.monitor-blocks[data-level="channels"] {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr));
+  gap: 0.75rem;
+}
+
+.monitor-session {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+@media (max-width: 960px) {
+  .monitor-path-step {
+    min-height: 44px;
+  }
+}

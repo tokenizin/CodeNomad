@@ -93,7 +93,8 @@
 
   .monitor-tabs {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     border-bottom: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
   }
 
@@ -133,7 +134,7 @@
     -webkit-overflow-scrolling: touch;
   }
 
-  .monitor-panel-body[data-pane="channels"] .monitor-section[data-pane="channels"],
+  .monitor-panel-body[data-pane="overview"] .monitor-section[data-pane="overview"],
   .monitor-panel-body[data-pane="conversations"] .monitor-section[data-pane="conversations"],
   .monitor-panel-body[data-pane="transcript"] .monitor-section[data-pane="transcript"],
   .monitor-panel-body[data-pane="inbox"] .monitor-section[data-pane="inbox"],
