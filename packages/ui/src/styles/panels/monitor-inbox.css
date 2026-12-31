@@ -23,3 +23,35 @@
   outline: 2px solid var(--sw-gold, #d4af37);
   outline-offset: 2px;
 }
+
+/* The request itself, above the transcript of its conversation. */
+.monitor-request {
+  margin-bottom: 0.75rem;
+}
+
+.monitor-request-text {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem;
+  max-height: 16rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--font-size-xs);
+  border: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
+  background: var(--sw-surface, var(--color-surface-secondary));
+}
+
+/* The session's blocks, squared and full width like the rest of the panel. */
+.monitor-request .tool-call-permission {
+  margin-inline: 0;
+}
+
+.monitor-request :is(.tool-call-permission, .tool-call-permission-type, code, button, textarea, input[type="text"]) {
+  border-radius: 0;
+}
+
+@media (max-width: 960px) {
+  .monitor-request .tool-call-permission-button {
+    min-height: 44px;
+  }
+}

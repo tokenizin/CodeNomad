@@ -44,6 +44,7 @@ import type {
   WorkspaceDescriptor,
   WorkspaceEventPayload,
   WorkspaceEventType,
+  MonitorRequestPayload,
   MonitorSnapshotPayload,
   WorkspaceExecResponse,
   WorkspaceFileResponse,
@@ -198,6 +199,12 @@ async function readErrorMessage(response: Response): Promise<string> {
 
   return text
 }
+
+/** The answer to one inbox request: a permission takes a reply, a question takes answers or a dismissal. */
+export type MonitorAnswer =
+  | { reply: "once" | "always" | "reject"; message?: string }
+  | { answers: string[][] }
+  | { dismissed: true }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = API_BASE ? new URL(path, API_BASE).toString() : path
@@ -879,6 +886,15 @@ export const serverApi = {
   /** Asks the server to collect from every channel now, instead of reading its last poll. */
   refreshMonitor(): Promise<MonitorSnapshotPayload> {
     return request("/api/monitor/refresh", { method: "POST" })
+  },
+
+  /** What an inbox row asks. */
+  fetchMonitorRequest(id: string): Promise<MonitorRequestPayload> {
+    return request(`/api/monitor/requests?${new URLSearchParams({ id }).toString()}`)
+  },
+
+  answerMonitorRequest(id: string, answer: MonitorAnswer): Promise<{ answered: boolean }> {
+    return request("/api/monitor/requests/answer", { method: "POST", body: JSON.stringify({ id, ...answer }) })
   },
 
   fetchMonitorThread(conversationId: string): Promise<{

@@ -64,6 +64,7 @@ export type {
   WorkspaceDescriptor,
   WorkspaceEventPayload,
   WorkspaceEventType,
+  MonitorRequestPayload,
   MonitorSnapshotPayload,
   WorkspaceExecResponse,
   WorkspaceFileResponse,

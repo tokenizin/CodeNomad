@@ -11,6 +11,8 @@ export const monitorMessages = {
   "monitor.inbox.question": "Has a question for you.",
   "monitor.inbox.since": "Waiting since {time}",
   "monitor.inbox.unknownAgent": "A running agent",
+  "monitor.request.always": "Always Allow covers: {patterns}",
+  "monitor.request.gone": "This request is no longer waiting, or could not be read.",
   "monitor.emptyConversations": "No conversations yet.",
   "monitor.emptyAlerts": "No active alerts.",
   "monitor.emptyThread": "No messages to show.",

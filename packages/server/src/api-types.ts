@@ -637,6 +637,14 @@ export interface MonitorSnapshotPayload {
   }>
 }
 
+/** What an inbox row asks for. Sent only to the page that opens it, never with the snapshot. */
+export interface MonitorRequestPayload {
+  id: string
+  kind: "permission" | "question"
+  /** The request as the agent made it (OpenCode's shape, either API version). */
+  request: { id: string; sessionID?: string } & Record<string, unknown>
+}
+
 export type WorkspaceEventPayload =
   | { type: "workspace.created"; workspace: WorkspaceDescriptor }
   | { type: "workspace.started"; workspace: WorkspaceDescriptor }

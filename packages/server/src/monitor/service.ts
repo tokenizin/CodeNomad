@@ -9,7 +9,8 @@ import { collectOpenCodeMonitor, fetchOpenCodeThread, type OpenCodeCollectorDeps
 import type { CollectorResult } from "./collectors/shared.js"
 import { inboxFrom, openCodeInbox } from "./collectors/inbox.js"
 import { OpenCodeAsks } from "./opencode-asks.js"
-import type { PendingAsk } from "../local-engine/pending-asks.js"
+import { answerRequest, readRequest, type AnswerResult, type LocalAsks, type MonitorAnswer, type RequestDeps } from "./requests.js"
+import type { MonitorRequestPayload } from "../api-types.js"
 import type {
   ChannelConversation,
   ChannelMessage,
@@ -46,8 +47,8 @@ export class ChannelMonitorService {
       opencode?: OpenCodeCollectorDeps
       /** NomadWorks task lanes on disk. Defaults on. */
       nomadworks?: boolean
-      /** Asks agents are waiting on a person for, right now. Omitted → inbox stays empty. */
-      pendingAsks?: () => PendingAsk[]
+      /** What local engine agents are waiting on a person for. Omitted → not in the inbox. */
+      localAsks?: LocalAsks
     },
   ) {}
 
@@ -68,16 +69,20 @@ export class ChannelMonitorService {
   }
 
   private currentInbox(): InboxItem[] {
-    const local = this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : []
+    const local = inboxFrom(this.deps.localAsks?.list() ?? [])
     return [...local, ...openCodeInbox(this.openCodeAsks.list())].sort((a, b) => a.since.localeCompare(b.since))
   }
 
   start() {
     if (this.timer) return
     const pollMs = Number.parseInt(process.env.CHANNEL_MONITOR_POLL_MS || String(DEFAULT_POLL_MS), 10) || DEFAULT_POLL_MS
-    this.stopListening = this.deps.eventBus.onEvent((event) => {
-      if (this.openCodeAsks.track(event)) this.publishAsks()
-    })
+    const stops = [
+      this.deps.eventBus.onEvent((event) => {
+        if (this.openCodeAsks.track(event)) this.publishAsks()
+      }),
+      this.deps.localAsks?.onChange(() => this.publishAsks()),
+    ]
+    this.stopListening = () => stops.forEach((stop) => stop?.())
     void this.refresh()
     this.timer = setInterval(() => void this.refresh(), pollMs)
     this.deps.logger?.info({ pollMs }, "Channel monitor polling started")
@@ -90,6 +95,20 @@ export class ChannelMonitorService {
     }
     this.stopListening?.()
     this.stopListening = null
+  }
+
+  private requestDeps(): RequestDeps {
+    return { local: this.deps.localAsks, opencode: this.deps.opencode, openCodeAsks: this.openCodeAsks }
+  }
+
+  readRequest(inboxId: string): Promise<MonitorRequestPayload | null> {
+    return readRequest(this.requestDeps(), inboxId)
+  }
+
+  async answerRequest(inboxId: string, answer: MonitorAnswer): Promise<AnswerResult> {
+    const result = await answerRequest(this.requestDeps(), inboxId, answer)
+    if (result === "answered" || result === "gone") this.publishAsks()
+    return result
   }
 
   /** Sends an ask to open pages at once. A session the last poll did not see yet needs a new poll for its title. */

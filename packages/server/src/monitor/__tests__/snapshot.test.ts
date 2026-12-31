@@ -14,7 +14,7 @@ function monitor(asks: PendingAsk[] = []) {
   const service = new ChannelMonitorService({
     eventBus: { publish: () => void (published += 1) } as never,
     nomadworks: false,
-    pendingAsks: () => asks,
+    localAsks: { list: () => asks, read: () => undefined, answer: () => false, onChange: () => () => {} },
   })
   return { service, published: () => published }
 }

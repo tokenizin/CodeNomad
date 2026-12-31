@@ -17,6 +17,8 @@ export type PermissionToolBlockProps = {
   onRespond: (permission: PermissionRequest, sessionId: string, response: PermissionResponse, message?: string) => void | Promise<void>
   renderDiff: (payload: DiffPayload, options?: DiffRenderOptions) => JSXElement | null
   fallbackSessionId: Accessor<string>
+  /** Shows the keyboard hints. Off where the page does not handle those keys. */
+  shortcuts?: boolean
 }
 
 export function PermissionToolBlock(props: PermissionToolBlockProps) {
@@ -122,7 +124,7 @@ export function PermissionToolBlock(props: PermissionToolBlockProps) {
                   {t("toolCall.permission.actions.deny")}
                 </button>
               </div>
-              <Show when={props.active()}>
+              <Show when={props.active() && props.shortcuts !== false}>
                 <div class="tool-call-permission-shortcuts">
                   <kbd class="kbd">Enter</kbd>
                   <span>{t("toolCall.permission.shortcuts.allowOnce")}</span>

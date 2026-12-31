@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js"
 import type { MonitorSnapshotPayload } from "@codenomad/api-types"
-import { serverApi } from "../lib/api-client"
+import { serverApi, type MonitorAnswer } from "../lib/api-client"
 import { serverEvents } from "../lib/server-events"
 import { getLogger } from "../lib/logger"
 
@@ -61,6 +61,12 @@ async function loadThread(conversationId: string) {
   }
 }
 
+/** Answers an inbox request. The row goes at once; the server tells every other open page. */
+async function answerRequest(id: string, answer: MonitorAnswer) {
+  await serverApi.answerMonitorRequest(id, answer)
+  setSnapshot((prev) => prev && { ...prev, inbox: prev.inbox?.filter((item) => item.id !== id) })
+}
+
 function openChannelMonitorTab() {
   setMonitorTabOpen(true)
   void loadSnapshot(() => serverApi.fetchMonitorConversations())
@@ -76,6 +82,7 @@ serverEvents.on("monitor.updated", (event) => {
 })
 
 export {
+  answerRequest,
   MONITOR_TAB_ID,
   monitorTabOpen,
   snapshot,

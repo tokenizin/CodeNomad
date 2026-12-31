@@ -12,6 +12,8 @@ export interface OpenCodeAsk {
   requestId: string
   kind: PendingAskKind
   since: number
+  /** The API that made the request, and takes the answer. */
+  api: "legacy" | "v2"
 }
 
 /** What one poll of an instance saw, over every folder it asked about. */
@@ -62,7 +64,7 @@ export class OpenCodeAsks {
     const properties = (event.event.properties ?? {}) as Record<string, unknown>
     const sessionId = properties.sessionID
     const opened = OPENED.exec(type)
-    if (opened) return this.open(event.instanceId, opened[1] as PendingAskKind, properties as AskRow, now)
+    if (opened) return this.open(event.instanceId, opened[1] as PendingAskKind, properties as AskRow, now, type.includes(".v2.") ? "v2" : "legacy")
     if (CLOSED.test(type)) {
       const requestId = properties.requestID ?? properties.permissionID
       return this.drop(event.instanceId, (ask) => ask.requestId === requestId)
@@ -87,20 +89,25 @@ export class OpenCodeAsks {
     this.drop(workspaceId, (ask) => poll.covered.has(ask.sessionId) && !poll.busy.has(ask.sessionId))
     for (const [kind, rows] of [["permission", poll.permissions], ["question", poll.questions]] as const) {
       for (const row of rows) {
-        if (row.sessionID && poll.busy.has(row.sessionID)) this.open(workspaceId, kind, row, now)
+        if (row.sessionID && poll.busy.has(row.sessionID)) this.open(workspaceId, kind, row, now, "legacy")
       }
     }
+  }
+
+  /** Clears one ask once it has been answered here; the stream says so too, a moment later. */
+  close(workspaceId: string, requestId: string): void {
+    this.drop(workspaceId, (ask) => ask.requestId === requestId)
   }
 
   private of(workspaceId: string): OpenCodeAsk[] {
     return [...this.asks.values()].filter((ask) => ask.workspaceId === workspaceId)
   }
 
-  private open(workspaceId: string, kind: PendingAskKind, row: AskRow, now: number): boolean {
+  private open(workspaceId: string, kind: PendingAskKind, row: AskRow, now: number, api: OpenCodeAsk["api"]): boolean {
     if (typeof row.id !== "string" || typeof row.sessionID !== "string") return false
     const key = `${workspaceId}\u0000${row.id}`
     if (this.asks.has(key)) return false
-    this.asks.set(key, { workspaceId, sessionId: row.sessionID, requestId: row.id, kind, since: now })
+    this.asks.set(key, { workspaceId, sessionId: row.sessionID, requestId: row.id, kind, since: now, api })
     this.touch(workspaceId)
     return true
   }

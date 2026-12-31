@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal } from "solid-js"
 import { ArrowLeft, Loader2, Radio } from "lucide-solid"
 import { useI18n } from "../../lib/i18n"
 import { nestRows } from "../../lib/monitor-tree"
+import { MonitorRequestCard } from "./monitor-request-card"
 import {
   loadThread,
   loading,
@@ -37,6 +38,9 @@ export function ChannelMonitorPanel() {
   const alerts = createMemo(() => snapshot()?.alerts ?? [])
   const inbox = createMemo(() => snapshot()?.inbox ?? [])
   const selected = createMemo(() => conversations().find((row) => row.id === selectedConversationId()) ?? null)
+
+  /** The open requests of the selected conversation. Ids, so an update does not redraw a card someone is filling in. */
+  const requestIds = createMemo(() => inbox().filter((item) => item.conversationId === selectedConversationId()).map((item) => item.id))
 
   const sources = createMemo(() => {
     const present = new Set([...channels().map((row) => row.source), ...conversations().map((row) => row.source)])
@@ -218,7 +222,8 @@ export function ChannelMonitorPanel() {
             </button>
             <p class="monitor-muted">{t("monitor.sections.transcript")}</p>
           </div>
-          <Show when={selected()} fallback={<p class="monitor-muted">{t("monitor.pickConversation")}</p>}>
+          <For each={requestIds()}>{(id) => <MonitorRequestCard id={id} />}</For>
+          <Show when={selected()} fallback={<Show when={requestIds().length === 0}><p class="monitor-muted">{t("monitor.pickConversation")}</p></Show>}>
             {(conv) => (
               <>
                 <p class="text-sm font-medium mb-2 break-words">{conv().title}</p>

@@ -47,3 +47,21 @@ describe("PendingAsks", () => {
     expect(asks.list()).toEqual([])
   })
 })
+
+describe("PendingAsks contents", () => {
+  test("what is asked is readable on its own, not in the list, and goes with the ask", () => {
+    const asks = new PendingAsks()
+    let changes = 0
+    const stop = asks.onChange(() => (changes += 1))
+    const event = { type: "permission", id: "p", patterns: ["secret"] }
+    asks.track("s1", event)
+    expect(JSON.stringify(asks.list())).not.toContain("secret")
+    expect(asks.read("s1", "p")).toEqual(event)
+    asks.track("s1", { type: "final" })
+    expect(asks.read("s1", "p")).toBeUndefined()
+    expect(changes).toBe(2)
+    stop()
+    asks.track("s1", event)
+    expect(changes).toBe(2)
+  })
+})

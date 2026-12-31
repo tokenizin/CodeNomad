@@ -47,6 +47,7 @@ import { canWrite, historyForAgent, saveUploads, startStream } from "./local-eng
 import type { SavedUploads } from "./local-engine-io.js"
 import { TaskSessions } from "../../local-engine/task-sessions.js"
 import { activeRuns, agentEnv, controlDirs, stopChild } from "./local-engine-process.js"
+import { answerLocalAsk, runControlDir, type AskAnswer } from "./local-engine-answer.js"
 import { allowedRoots, checkCwd, readLocalEngineConfig, realpath, resolveOpencodeConfigPath, resolvePlaygroundRoot, str } from "./local-engine-config.js"
 import { enrichRustCatalog } from "../../local-engine/catalog-enrich.js"
 import { fetchOllamaModels } from "../../model-sync/providers/ollama.js"
@@ -522,21 +523,10 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
   const stopTask = (sessionId: string): boolean => {
     const session = store.getSession(sessionId)
     if (!session || session.kind !== "task" || session.taskStatus !== "running" || !session.taskId) return false
-    const dir = runControlDir(sessionId)
+    const dir = runControlDir(store, sessionId)
     if (!dir) return false
     fs.writeFileSync(path.join(dir, `stop-${session.taskId}`), "")
     return true
-  }
-
-  /** The control directory of the run a session belongs to: its own, or that of the nearest ancestor that is going. */
-  const runControlDir = (sessionId: string): string | undefined => {
-    let id: string | undefined = sessionId
-    for (let depth = 0; id && depth < 16; depth += 1) {
-      const dir = controlDirs.get(id)
-      if (dir && activeRuns.has(id)) return dir
-      id = store.getSession(id)?.parentId
-    }
-    return undefined
   }
 
   /**
@@ -546,7 +536,7 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
   app.post("/api/local-engine/question", async (request, reply) => {
     const parsed = QuestionReplySchema.safeParse(request.body ?? {})
     if (!parsed.success || !safeKey(parsed.data.sessionKey)) return bad(reply, "sessionKey and requestId are required")
-    const doc = parsed.data.dismissed ? { dismissed: true } : { answers: parsed.data.answers ?? [] }
+    const doc: AskAnswer = parsed.data.dismissed ? { dismissed: true } : { answers: parsed.data.answers ?? [] }
     return answerWaitingAgent(reply, parsed.data.sessionKey, parsed.data.requestId, doc)
   })
 
@@ -558,14 +548,8 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
   })
 
   /** Puts the user's answer where the waiting agent looks (the control directory of the run the session belongs to). */
-  const answerWaitingAgent = (reply: FastifyReply, sessionKey: string, requestId: string, doc: object) => {
-    const dir = runControlDir(sessionKey)
-    if (!dir) return bad(reply, "Nothing is waiting for an answer in this session", 409)
-    const target = path.join(dir, `answer-${requestId}.json`)
-    const temp = `${target}.tmp`
-    fs.writeFileSync(temp, JSON.stringify(doc))
-    fs.renameSync(temp, target)
-    pendingAsks.close(sessionKey, requestId)
+  const answerWaitingAgent = (reply: FastifyReply, sessionKey: string, requestId: string, doc: AskAnswer) => {
+    if (!answerLocalAsk(store, sessionKey, requestId, doc)) return bad(reply, "Nothing is waiting for an answer in this session", 409)
     return { answered: true }
   }
 

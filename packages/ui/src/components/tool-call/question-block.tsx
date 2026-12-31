@@ -24,6 +24,8 @@ export type QuestionToolBlockProps = {
   setDraftAnswers: (updater: (prev: Record<string, string[][]>) => Record<string, string[][]>) => void
   onSubmit: () => void | Promise<void>
   onDismiss: () => void | Promise<void>
+  /** Shows the keyboard hints. Off where the page does not handle those keys. */
+  shortcuts?: boolean
 }
 
 export function QuestionToolBlock(props: QuestionToolBlockProps) {
@@ -330,12 +332,14 @@ export function QuestionToolBlock(props: QuestionToolBlockProps) {
                   </button>
                 </div>
 
-                <div class="tool-call-permission-shortcuts">
-                  <kbd class="kbd">Enter</kbd>
-                  <span>{t("toolCall.question.shortcuts.submit")}</span>
-                  <kbd class="kbd">Esc</kbd>
-                  <span>{t("toolCall.question.shortcuts.dismiss")}</span>
-                </div>
+                <Show when={props.shortcuts !== false}>
+                  <div class="tool-call-permission-shortcuts">
+                    <kbd class="kbd">Enter</kbd>
+                    <span>{t("toolCall.question.shortcuts.submit")}</span>
+                    <kbd class="kbd">Esc</kbd>
+                    <span>{t("toolCall.question.shortcuts.dismiss")}</span>
+                  </div>
+                </Show>
 
                 <Show when={props.error()}>
                   <div class="tool-call-permission-error">{props.error()}</div>

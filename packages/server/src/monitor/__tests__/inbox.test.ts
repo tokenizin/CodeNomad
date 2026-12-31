@@ -26,7 +26,7 @@ describe("agent inbox", () => {
     const service = new ChannelMonitorService({
       eventBus: { publish: (event: unknown) => published.push(event) } as never,
       nomadworks: false,
-      pendingAsks: () => [ask()],
+      localAsks: { list: () => [ask()], read: () => undefined, answer: () => false, onChange: () => () => {} },
     })
     const snapshot = await service.refresh()
     expect(snapshot.inbox.map((row) => row.kind)).toEqual(["permission"])

@@ -109,6 +109,20 @@ export function getPermissionPatterns(permission: PermissionRequest | null | und
   return typeof permission?.pattern === "string" && permission.pattern.length > 0 ? [permission.pattern] : []
 }
 
+/** What "always allow" would cover from now on. */
+export function getPermissionAlways(permission: PermissionRequest | null | undefined): string[] {
+  const rules = isV2Permission(permission) ? permission.save : permission?.always
+  return Array.isArray(rules) ? rules.filter((value) => typeof value === "string") : []
+}
+
+/** The whole command, when the title does not already show it: patterns split a compound command into its parts. */
+export function getPermissionCommand(permission: PermissionRequest | null | undefined): string | undefined {
+  const command = permission?.metadata?.command
+  if (typeof command !== "string" || !command.trim()) return undefined
+  const patterns = getPermissionPatterns(permission)
+  return patterns.length === 1 && patterns[0] === command ? undefined : command
+}
+
 export function getPermissionDisplayTitle(permission: PermissionRequest | null | undefined): string {
   if (!isV2Permission(permission) && typeof permission?.title === "string" && permission.title.trim().length > 0) {
     return permission.title

@@ -10,6 +10,7 @@ import { logMessages } from "./logs"
 import { markdownMessages } from "./markdown"
 import { messagingMessages } from "./messaging"
 import { modelSyncBulkMessages } from "./modelSyncBulk"
+import { monitorMessages } from "./monitor"
 import { remoteAccessMessages } from "./remoteAccess"
 import { sessionMessages } from "./session"
 import { settingsMessages } from "./settings"
@@ -35,6 +36,7 @@ export const idMessages = mergeMessageParts(
   markdownMessages,
   settingsMessages,
   modelSyncBulkMessages,
+  monitorMessages,
   remoteAccessMessages,
   commandMessages,
   voiceConversationMessages,

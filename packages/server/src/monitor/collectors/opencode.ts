@@ -29,23 +29,31 @@ interface OpenCodeMessage {
   parts?: Array<{ type?: string; text?: string; synthetic?: boolean }>
 }
 
-async function instanceJson<T>(
+/** One request to an instance, signed in. Null when the instance is not running. */
+export async function openCodeFetch(
   deps: OpenCodeCollectorDeps,
   workspaceId: string,
   pathname: string,
-): Promise<T | null> {
+  options: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number } = {},
+): Promise<Response | null> {
   const port = deps.getPort(workspaceId)
   if (!port) return null
   const headers: Record<string, string> = { accept: "application/json" }
   const authorization = deps.getAuthorization(workspaceId)
   if (authorization) headers.authorization = authorization
+  if (options.body !== undefined) headers["content-type"] = "application/json"
+  return (deps.fetchImpl ?? fetch)(`http://127.0.0.1:${port}${pathname}`, {
+    method: options.method ?? "GET",
+    headers,
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    signal: AbortSignal.timeout(options.timeoutMs ?? FETCH_TIMEOUT_MS),
+  })
+}
+
+async function instanceJson<T>(deps: OpenCodeCollectorDeps, workspaceId: string, pathname: string): Promise<T | null> {
   try {
-    const res = await (deps.fetchImpl ?? fetch)(`http://127.0.0.1:${port}${pathname}`, {
-      headers,
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    })
-    if (!res.ok) return null
-    return (await res.json()) as T
+    const res = await openCodeFetch(deps, workspaceId, pathname)
+    return res?.ok ? ((await res.json()) as T) : null
   } catch {
     return null
   }
