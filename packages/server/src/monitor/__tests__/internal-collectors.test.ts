@@ -1,16 +1,16 @@
+import { fetchCodeNomadThread } from "../collectors/codenomad-thread"
+import { fetchOpenCodeThread } from "../collectors/opencode-thread"
 import { describe, expect, it } from "bun:test"
 import type { WorkspaceDescriptor } from "../../api-types.js"
 import type { HistoryMessage, LocalSession } from "../../local-engine/store.js"
 import type { TaskStatus } from "../../server/routes/nomadworks-bridge-model.js"
 import {
   collectCodeNomadMonitor,
-  fetchCodeNomadThread,
   lastMessagePreview,
 } from "../collectors/codenomad.js"
 import { normalizeNomadWorksTasks, summarizeNomadWorks } from "../collectors/nomadworks.js"
 import {
   collectOpenCodeMonitor,
-  fetchOpenCodeThread,
   normalizeOpenCodeSessions,
   summarizeOpenCode,
 } from "../collectors/opencode.js"
@@ -73,7 +73,7 @@ describe("codenomad collector", () => {
   })
 
   it("maps history into a transcript", () => {
-    const thread = fetchCodeNomadThread({ readHistory: () => history }, "a")
+    const thread = fetchCodeNomadThread({ store: { readHistory: () => history } }, "a")
     expect(thread.map((m) => m.role)).toEqual(["user", "assistant"])
     expect(lastMessagePreview([])).toBeNull()
   })

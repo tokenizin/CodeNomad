@@ -10,6 +10,9 @@
  * A run is kept only while it is going (its events are in the saved history once it ends).
  */
 
+import type { ReplyParts } from "./reply-parts.js"
+import type { HistoryMessage } from "./store.js"
+
 /** What an attaching page needs to draw the run before its first event: the message that started it, and the ids the saved history will use. */
 export type RunHeader = {
   type: "attach"
@@ -21,24 +24,58 @@ export type RunHeader = {
   model?: string
 }
 
+/** Called with the session whose run started, moved or ended. */
+type ChangeListener = (sessionKey: string, change: "started" | "moved" | "ended") => void
+
 type Listener = (event: object | null) => void
 
 type LiveRun = {
   header: RunHeader
+  reply?: Pick<ReplyParts, "parts" | "text">
   events: object[]
   listeners: Set<Listener>
 }
 
 export class RunBus {
   private readonly runs = new Map<string, LiveRun>()
+  private readonly changeListeners = new Set<ChangeListener>()
+
+  /** Follows every session at once, without the events. Streamed text alone is not told. Returns the way to stop. */
+  onChange(listener: ChangeListener): () => void {
+    this.changeListeners.add(listener)
+    return () => void this.changeListeners.delete(listener)
+  }
+
+  /** The two messages of the run going for the session, as they stand; they are saved under the same ids when it ends. */
+  live(sessionKey: string): HistoryMessage[] {
+    const run = this.runs.get(sessionKey)
+    if (!run?.reply) return []
+    const { user, assistantId, startedAt } = run.header
+    return [
+      { id: user.id, role: "user", text: user.text, createdAt: user.createdAt },
+      { id: assistantId, role: "assistant", text: run.reply.text(), parts: run.reply.parts, createdAt: startedAt },
+    ]
+  }
+
+  private changed(sessionKey: string, change: Parameters<ChangeListener>[1]): void {
+    for (const listener of this.changeListeners) {
+      try {
+        listener(sessionKey, change)
+      } catch {
+        /* a watcher that fails must not stop the run it watches */
+      }
+    }
+  }
 
   /** The run going for the session, if any. */
   current(sessionKey: string): RunHeader | undefined {
     return this.runs.get(sessionKey)?.header
   }
 
-  start(header: RunHeader): void {
-    this.runs.set(header.sessionKey, { header, events: [], listeners: new Set() })
+  /** `reply` is the reply being built, for `live`. */
+  start(header: RunHeader, reply?: LiveRun["reply"]): void {
+    this.runs.set(header.sessionKey, { header, reply, events: [], listeners: new Set() })
+    this.changed(header.sessionKey, "started")
   }
 
   /** Adds an event to the run; consecutive text deltas are joined so a late page replays a short list. */
@@ -53,6 +90,7 @@ export class RunBus {
       run.events.push({ ...event })
     }
     for (const listener of run.listeners) listener(event)
+    if (next.type !== "delta") this.changed(sessionKey, "moved")
   }
 
   /** The run is over: its listeners are told and it is forgotten. */
@@ -62,6 +100,7 @@ export class RunBus {
     this.runs.delete(sessionKey)
     for (const listener of run.listeners) listener(null)
     run.listeners.clear()
+    this.changed(sessionKey, "ended")
   }
 
   /**
@@ -79,3 +118,6 @@ export class RunBus {
     }
   }
 }
+
+/** The runs of this server. */
+export const runBus = new RunBus()

@@ -18,6 +18,7 @@ import "../../styles/panels/monitor-layout.css"
 import "../../styles/panels/monitor-inbox.css"
 import "../../styles/panels/monitor-overview.css"
 import "../../styles/panels/monitor-blocks.css"
+import "../../styles/panels/monitor-steps.css"
 
 type View = "overview" | "list"
 type Pane = "overview" | "inbox" | "conversations" | "transcript" | "alerts"

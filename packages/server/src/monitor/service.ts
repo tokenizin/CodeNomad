@@ -3,14 +3,17 @@ import type { NotifyRegistry } from "../notify/registry.js"
 import type { Logger } from "../logger.js"
 import { collectUltronMonitor, fetchUltronThread } from "./collectors/ultron.js"
 import { collectWaMonitor, fetchWaThread } from "./collectors/wa.js"
-import { collectCodeNomadMonitor, fetchCodeNomadThread, type CodeNomadCollectorDeps } from "./collectors/codenomad.js"
+import { collectCodeNomadMonitor, sessionStatus, type CodeNomadCollectorDeps } from "./collectors/codenomad.js"
+import { fetchCodeNomadStep, fetchCodeNomadThread } from "./collectors/codenomad-thread.js"
 import { collectNomadWorksMonitor, fetchNomadWorksThread } from "./collectors/nomadworks.js"
-import { collectOpenCodeMonitor, fetchOpenCodeThread, type OpenCodeCollectorDeps } from "./collectors/opencode.js"
+import { collectOpenCodeMonitor, type OpenCodeCollectorDeps } from "./collectors/opencode.js"
+import { fetchOpenCodeStep, fetchOpenCodeThread } from "./collectors/opencode-thread.js"
+import { Throttle, openCodeActivity, type Activity } from "./activity.js"
 import type { CollectorResult } from "./collectors/shared.js"
 import { inboxFrom, openCodeInbox } from "./collectors/inbox.js"
 import { OpenCodeAsks } from "./opencode-asks.js"
 import { answerRequest, readRequest, type AnswerResult, type LocalAsks, type MonitorAnswer, type RequestDeps } from "./requests.js"
-import type { MonitorRequestPayload } from "../api-types.js"
+import type { MonitorRequestPayload, MonitorStepPayload } from "../api-types.js"
 import type {
   ChannelConversation,
   ChannelMessage,
@@ -20,6 +23,10 @@ import type {
 } from "./types.js"
 
 const DEFAULT_POLL_MS = 30_000
+
+/** How often a busy thread is announced, and how often an unknown session may cause a poll. */
+const ACTIVITY_MS = 1000
+const REPOLL_MS = 2000
 
 export class ChannelMonitorService {
   private snapshot: MonitorSnapshot = {
@@ -33,6 +40,13 @@ export class ChannelMonitorService {
   private timer: ReturnType<typeof setInterval> | null = null
   private inFlight: Promise<MonitorSnapshot> | null = null
   private stopListening: (() => void) | null = null
+  /** Sessions that started or stopped since the last poll began. */
+  private readonly liveStatus = new Map<string, string | null>()
+  private readonly activity = new Throttle(ACTIVITY_MS, (conversationId) =>
+    this.deps.eventBus.publish({ type: "monitor.activity", conversationId }),
+  )
+  /** For a session the last poll did not see. A poll already going may have started too early to see it. */
+  private readonly rePoll = new Throttle(REPOLL_MS, () => void Promise.resolve(this.inFlight).then(() => this.refresh()))
   private readonly openCodeAsks = new OpenCodeAsks()
   private readonly alertedKeys = new Set<string>()
 
@@ -79,6 +93,14 @@ export class ChannelMonitorService {
     const stops = [
       this.deps.eventBus.onEvent((event) => {
         if (this.openCodeAsks.track(event)) this.publishAsks()
+        const activity = openCodeActivity(event)
+        if (activity) this.noteActivity(activity)
+      }),
+      this.deps.codenomad?.runs?.onChange((sessionId, change) => {
+        const conversationId = `codenomad:${sessionId}`
+        if (change === "moved") return this.noteActivity({ conversationId })
+        const session = this.deps.codenomad?.store.listSessions(undefined, { includeTasks: false }).find((row) => row.id === sessionId)
+        this.noteActivity({ conversationId, status: sessionStatus(session, change === "started") })
       }),
       this.deps.localAsks?.onChange(() => this.publishAsks()),
     ]
@@ -95,6 +117,8 @@ export class ChannelMonitorService {
     }
     this.stopListening?.()
     this.stopListening = null
+    this.activity.stop()
+    this.rePoll.stop()
   }
 
   private requestDeps(): RequestDeps {
@@ -111,6 +135,25 @@ export class ChannelMonitorService {
     return result
   }
 
+  /** Tells open pages that a thread moved, and shows a session starting or stopping without waiting for the poll. */
+  private noteActivity({ conversationId, status }: Activity) {
+    this.activity.call(conversationId)
+    if (status === undefined) return
+    this.liveStatus.set(conversationId, status)
+    const row = this.snapshot.conversations.find((candidate) => candidate.id === conversationId)
+    if (!this.snapshot.updatedAt || (!row && !status) || (row && (row.status ?? null) === status)) return
+    if (!row) return this.rePoll.call("")
+    this.snapshot = this.withLiveStatus(this.snapshot)
+    this.deps.eventBus.publish({ type: "monitor.updated", snapshot: this.getSnapshot() })
+  }
+
+  private withLiveStatus(snapshot: MonitorSnapshot): MonitorSnapshot {
+    const conversations = snapshot.conversations.map((row) =>
+      this.liveStatus.has(row.id) ? { ...row, status: this.liveStatus.get(row.id) ?? null } : row,
+    )
+    return { ...snapshot, conversations }
+  }
+
   /** Sends an ask to open pages at once. A session the last poll did not see yet needs a new poll for its title. */
   private publishAsks() {
     if (!this.snapshot.updatedAt) return
@@ -118,8 +161,7 @@ export class ChannelMonitorService {
     this.deps.eventBus.publish({ type: "monitor.updated", snapshot })
     const known = new Set(snapshot.conversations.map((row) => row.id))
     if (snapshot.inbox.every((item) => known.has(item.conversationId))) return
-    // A poll already going may have started too early to see it.
-    void Promise.resolve(this.inFlight).then(() => this.refresh())
+    this.rePoll.call("")
   }
 
   /** Collects from every source. A call made while one is running waits for that one instead of getting old data. */
@@ -131,6 +173,8 @@ export class ChannelMonitorService {
   }
 
   private async collect(): Promise<MonitorSnapshot> {
+    // What happens from here on may be newer than what the sources say.
+    this.liveStatus.clear()
     try {
       const [ultron, wa, extras] = await Promise.all([
         collectUltronMonitor(),
@@ -148,7 +192,7 @@ export class ChannelMonitorService {
         inbox: [],
       }
 
-      this.snapshot = next
+      this.snapshot = this.withLiveStatus(next)
       const current = this.getSnapshot()
       this.deps.eventBus.publish({
         type: "monitor.updated",
@@ -185,7 +229,7 @@ export class ChannelMonitorService {
       case "wa":
         return fetchWaThread(conversation.peerId)
       case "codenomad":
-        return this.deps.codenomad ? fetchCodeNomadThread(this.deps.codenomad.store, conversation.peerId) : []
+        return this.deps.codenomad ? fetchCodeNomadThread(this.deps.codenomad, conversation.peerId) : []
       case "nomadworks":
         return fetchNomadWorksThread(conversation.peerId)
       case "opencode":
@@ -195,6 +239,16 @@ export class ChannelMonitorService {
       default:
         return []
     }
+  }
+
+  /** One tool call in full, or null when there is no such call. */
+  async loadStep(conversation: ChannelConversation, messageId: string, stepId: string): Promise<MonitorStepPayload | null> {
+    const { codenomad, opencode } = this.deps
+    if (conversation.source === "codenomad" && codenomad) return fetchCodeNomadStep(codenomad, conversation.peerId, messageId, stepId)
+    if (conversation.source === "opencode" && opencode) {
+      return fetchOpenCodeStep(opencode, conversation.channel, conversation.peerId, messageId, stepId)
+    }
+    return null
   }
 
   private emitNotifyAlerts(alerts: MonitorAlert[]) {

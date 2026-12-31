@@ -69,6 +69,15 @@ export function registerChannelMonitorRoutes(app: FastifyInstance, deps: Channel
     },
   )
 
+  /** One tool call of a thread, in full. */
+  app.get<{ Querystring: { id?: string; message?: string; step?: string } }>("/api/monitor/conversations/step", async (request, reply) => {
+    const { id, message, step } = request.query
+    if (!id || !message || !step) return reply.status(400).send({ error: "id, message and step are required" })
+    const conversation = deps.channelMonitor.getSnapshot().conversations.find((row) => row.id === id)
+    const payload = conversation && (await deps.channelMonitor.loadStep(conversation, message, step))
+    return payload ? reply.send(payload) : reply.status(404).send({ error: "step_not_found" })
+  })
+
   /** What an inbox row asks, for the person who opens it. */
   app.get<{ Querystring: { id?: string } }>("/api/monitor/requests", async (request, reply) => {
     const id = InboxIdSchema.safeParse(request.query.id)

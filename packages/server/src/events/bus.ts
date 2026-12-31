@@ -32,6 +32,7 @@ export class EventBus extends EventEmitter {
     this.on("instance.event", handler)
     this.on("instance.eventStatus", handler)
     this.on("monitor.updated", handler)
+    this.on("monitor.activity", handler)
     return () => {
       this.off("workspace.created", handler)
       this.off("workspace.started", handler)
@@ -46,6 +47,7 @@ export class EventBus extends EventEmitter {
       this.off("instance.event", handler)
       this.off("instance.eventStatus", handler)
       this.off("monitor.updated", handler)
+      this.off("monitor.activity", handler)
     }
   }
 }

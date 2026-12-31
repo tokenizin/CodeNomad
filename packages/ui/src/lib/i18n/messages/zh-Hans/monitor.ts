@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "失败或受阻",
   "monitor.state.working": "进行中",
   "monitor.state.quiet": "空闲",
+  "monitor.steps.now": "正在执行",
+  "monitor.steps.gone": "无法读取此步骤。",
+  "monitor.steps.noOutput": "暂无输出。",
+  "monitor.steps.truncated": "内容过长，无法完整显示：仅显示输入的开头和输出的结尾。",
+  "monitor.steps.openAgent": "打开子代理",
 }

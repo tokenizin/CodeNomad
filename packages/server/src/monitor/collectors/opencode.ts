@@ -1,7 +1,7 @@
 import type { WorkspaceDescriptor } from "../../api-types.js"
-import type { ChannelConversation, ChannelMessage, ChannelStatusRow, MonitorAlert } from "../types.js"
+import type { ChannelConversation, ChannelStatusRow, MonitorAlert } from "../types.js"
 import type { AskRow, OpenCodeAsks } from "../opencode-asks.js"
-import { iso, textMessages, type CollectorResult } from "./shared.js"
+import { iso, type CollectorResult } from "./shared.js"
 
 const MAX_SESSIONS_PER_WORKSPACE = 15
 const MAX_SESSIONS = 50
@@ -22,11 +22,6 @@ interface OpenCodeSession {
   directory?: string
   parentID?: string
   time?: { created?: number; updated?: number }
-}
-
-interface OpenCodeMessage {
-  info?: { id?: string; role?: string; time?: { created?: number } }
-  parts?: Array<{ type?: string; text?: string; synthetic?: boolean }>
 }
 
 /** One request to an instance, signed in. Null when the instance is not running. */
@@ -50,7 +45,7 @@ export async function openCodeFetch(
   })
 }
 
-async function instanceJson<T>(deps: OpenCodeCollectorDeps, workspaceId: string, pathname: string): Promise<T | null> {
+export async function instanceJson<T>(deps: OpenCodeCollectorDeps, workspaceId: string, pathname: string): Promise<T | null> {
   try {
     const res = await openCodeFetch(deps, workspaceId, pathname)
     return res?.ok ? ((await res.json()) as T) : null
@@ -232,28 +227,4 @@ export async function collectOpenCodeMonitor(deps: OpenCodeCollectorDeps, asks?:
     conversations,
     alerts,
   }
-}
-
-export async function fetchOpenCodeThread(
-  deps: OpenCodeCollectorDeps,
-  workspaceId: string,
-  sessionId: string,
-): Promise<ChannelMessage[]> {
-  const rows = await instanceJson<OpenCodeMessage[]>(
-    deps,
-    workspaceId,
-    `/session/${encodeURIComponent(sessionId)}/message?limit=80`,
-  )
-  if (!Array.isArray(rows)) return []
-  return textMessages(
-    rows.slice(-80).map((row, index) => ({
-      id: row.info?.id ?? `${sessionId}:${index}`,
-      role: row.info?.role === "user" ? ("user" as const) : ("assistant" as const),
-      content: (row.parts ?? [])
-        .filter((part) => part.type === "text" && !part.synthetic && part.text)
-        .map((part) => part.text as string)
-        .join("\n\n"),
-      at: iso(row.info?.time?.created),
-    })),
-  )
 }

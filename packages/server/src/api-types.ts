@@ -591,6 +591,7 @@ export type WorkspaceEventType =
   | "instance.event"
   | "instance.eventStatus"
   | "monitor.updated"
+  | "monitor.activity"
 
 export type MonitorChannelSource = "ultron" | "wa" | "codenomad" | "nomadworks" | "opencode"
 
@@ -637,6 +638,33 @@ export interface MonitorSnapshotPayload {
   }>
 }
 
+/** One tool call of an agent, in short. */
+export interface MonitorStep {
+  id: string
+  tool: string
+  status: "pending" | "running" | "completed" | "error"
+  title?: string
+  startedAt?: string
+  endedAt?: string
+  /** The conversation of the sub-agent this call started. It may not be listed. */
+  conversationId?: string
+}
+
+export interface MonitorThreadPayload {
+  conversation: MonitorSnapshotPayload["conversations"][number]
+  messages: Array<{ id: string; role: string; content: string; at?: string | null; steps?: MonitorStep[] }>
+}
+
+/** One tool call in full. Sent only to the page that opens it. */
+export interface MonitorStepPayload {
+  step: MonitorStep
+  input: string
+  /** What it returned, its error, or what it has printed so far. */
+  output: string
+  /** Part of the input or output was left out. */
+  truncated: boolean
+}
+
 /** What an inbox row asks for. Sent only to the page that opens it, never with the snapshot. */
 export interface MonitorRequestPayload {
   id: string
@@ -659,6 +687,8 @@ export type WorkspaceEventPayload =
   | { type: "instance.event"; instanceId: string; event: InstanceStreamEvent }
   | { type: "instance.eventStatus"; instanceId: string; status: InstanceStreamStatus; reason?: string }
   | { type: "monitor.updated"; snapshot: MonitorSnapshotPayload }
+  /** The thread of a conversation has something new. Says which one, never what. */
+  | { type: "monitor.activity"; conversationId: string }
 
 export interface NetworkAddress {
   ip: string

@@ -4,16 +4,19 @@ import { MONITOR_SOURCES, ancestorsOf, buildOverview } from "../../lib/monitor-o
 import { snapshot } from "../../stores/channel-monitor"
 import { ChannelBlock, SessionBlock, SessionFacts } from "./monitor-blocks"
 import { sourceKey } from "./monitor-labels"
+import { getToolName } from "../tool-call/utils"
+import { MonitorStepDetail, StepsNow, type OpenStep } from "./monitor-steps"
 import { MonitorTranscript } from "./monitor-transcript"
 
-/** Where the overview stands: nothing for all channels, a channel, or one session in it. */
+/** Where the overview stands: nothing for all channels, a channel, a session in it, or a step of that. */
 export interface OverviewPlace {
   source?: string
   conversationId?: string
+  step?: OpenStep
 }
 
 /**
- * All channels as blocks, then the sessions of one, then one session. The path on top and Escape lead back up.
+ * All channels as blocks, then the sessions of one, then one session, then one tool step of it. The path on top and Escape lead back up.
  * Lists go by id, so a live update changes a block in place and keeps the focus on it.
  */
 export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place: OverviewPlace) => void }) {
@@ -30,7 +33,7 @@ export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place:
   const openSession = (id: string) => props.onGo({ source: props.place.source, conversationId: id })
 
   const path = createMemo(() => {
-    const { source, conversationId } = props.place
+    const { source, conversationId, step } = props.place
     const steps: Array<{ label: string; place: OverviewPlace }> = [{ label: t("monitor.overview.all"), place: {} }]
     if (source) steps.push({ label: sourceLabel(source), place: { source } })
     if (conversationId) {
@@ -39,13 +42,15 @@ export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place:
         steps.push({ label: label || t("monitor.inbox.unknownAgent"), place: { source, conversationId: id } })
       }
     }
+    if (step) steps.push({ label: getToolName(step.tool), place: props.place })
     return steps
   })
+  const openStep = (step: OpenStep) => props.onGo({ ...props.place, step })
 
   // The block that was pressed is gone after a move, so the focus goes to the new place's name.
   createEffect(
     on(
-      () => `${props.place.source} ${props.place.conversationId}`,
+      () => `${props.place.source} ${props.place.conversationId} ${props.place.step?.messageId} ${props.place.step?.stepId}`,
       () => {
         if (section) section.scrollTop = 0
         here?.focus({ preventScroll: true })
@@ -86,16 +91,28 @@ export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place:
       </nav>
 
       <Switch>
+        <Match when={props.place.step}>
+          {(step) => (
+            <MonitorStepDetail
+              conversationId={props.place.conversationId ?? ""}
+              step={step()}
+              canOpen={(id) => overview().rows.has(id)}
+              onOpenConversation={openSession}
+            />
+          )}
+        </Match>
+
         <Match when={props.place.conversationId}>
           <Show when={session()}>
             {(entry) => (
               <div class="monitor-session">
                 <SessionFacts entry={entry()} />
+                <StepsNow onOpen={openStep} />
                 <Show when={entry().children.length > 0}><SessionBlocks ids={entry().children} /></Show>
               </div>
             )}
           </Show>
-          <MonitorTranscript hideTitle />
+          <MonitorTranscript hideTitle onOpenStep={openStep} />
         </Match>
 
         <Match when={props.place.source}>

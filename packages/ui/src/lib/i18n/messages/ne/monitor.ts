@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "असफल वा रोकिएको",
   "monitor.state.working": "काम गर्दै",
   "monitor.state.quiet": "शान्त",
+  "monitor.steps.now": "अहिले गर्दै",
+  "monitor.steps.gone": "यो चरण पढ्न सकिएन।",
+  "monitor.steps.noOutput": "अहिलेसम्म कुनै आउटपुट छैन।",
+  "monitor.steps.truncated": "पूरै देखाउन धेरै लामो छ: इनपुटको सुरु र आउटपुटको अन्त्य देखाइएको छ।",
+  "monitor.steps.openAgent": "उप-एजेन्ट खोल्नुहोस्",
 }

@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "Gagal atau terblokir",
   "monitor.state.working": "Bekerja",
   "monitor.state.quiet": "Tenang",
+  "monitor.steps.now": "Sedang dikerjakan",
+  "monitor.steps.gone": "Langkah ini tidak dapat dibaca.",
+  "monitor.steps.noOutput": "Belum ada keluaran.",
+  "monitor.steps.truncated": "Terlalu panjang untuk ditampilkan penuh: awal masukan dan akhir keluaran ditampilkan.",
+  "monitor.steps.openAgent": "Buka subagen",
 }

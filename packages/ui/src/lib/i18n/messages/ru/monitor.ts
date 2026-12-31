@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "Сбой или блокировка",
   "monitor.state.working": "В работе",
   "monitor.state.quiet": "Без активности",
+  "monitor.steps.now": "Сейчас выполняется",
+  "monitor.steps.gone": "Не удалось прочитать этот шаг.",
+  "monitor.steps.noOutput": "Вывода пока нет.",
+  "monitor.steps.truncated": "Слишком длинно для полного показа: показаны начало ввода и конец вывода.",
+  "monitor.steps.openAgent": "Открыть субагента",
 }

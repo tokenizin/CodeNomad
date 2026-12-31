@@ -3,10 +3,11 @@ import { Loader2 } from "lucide-solid"
 import { useI18n } from "../../lib/i18n"
 import { readThread, selectedConversationId, snapshot, threadLoading, threadMessages } from "../../stores/channel-monitor"
 import { formatMonitorTime } from "./monitor-labels"
+import { MonitorSteps, type OpenStep } from "./monitor-steps"
 import { MonitorRequestCard } from "./monitor-request-card"
 
 /** The selected conversation: what it is waiting for, then its messages, which follow it as it moves on. */
-export function MonitorTranscript(props: { /** For a page that already names the conversation. */ hideTitle?: boolean }) {
+export function MonitorTranscript(props: { /** For a page that already names the conversation. */ hideTitle?: boolean; onOpenStep?: (step: OpenStep) => void }) {
   const { t } = useI18n()
   const selected = createMemo(() => snapshot()?.conversations.find((row) => row.id === selectedConversationId()) ?? null)
   /** Ids, so an update does not redraw a card someone is filling in. */
@@ -42,7 +43,10 @@ export function MonitorTranscript(props: { /** For a page that already names the
                   {message.role}
                   <Show when={formatMonitorTime(message.at)}> · {formatMonitorTime(message.at)}</Show>
                 </p>
-                <p class="text-sm whitespace-pre-wrap break-words">{message.content}</p>
+                <Show when={message.content.trim()}>
+                  <p class="text-sm whitespace-pre-wrap break-words">{message.content}</p>
+                </Show>
+                <MonitorSteps messageId={message.id} steps={message.steps ?? []} onOpen={props.onOpenStep} />
               </div>
             )}
           </For>

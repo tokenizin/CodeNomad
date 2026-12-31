@@ -46,6 +46,8 @@ import type {
   WorkspaceEventType,
   MonitorRequestPayload,
   MonitorSnapshotPayload,
+  MonitorStepPayload,
+  MonitorThreadPayload,
   WorkspaceExecResponse,
   WorkspaceFileResponse,
   WorkspaceFileSearchResponse,
@@ -888,6 +890,11 @@ export const serverApi = {
     return request("/api/monitor/refresh", { method: "POST" })
   },
 
+  /** One tool call of a thread, in full. */
+  fetchMonitorStep(id: string, message: string, step: string): Promise<MonitorStepPayload> {
+    return request(`/api/monitor/conversations/step?${new URLSearchParams({ id, message, step }).toString()}`)
+  },
+
   /** What an inbox row asks. */
   fetchMonitorRequest(id: string): Promise<MonitorRequestPayload> {
     return request(`/api/monitor/requests?${new URLSearchParams({ id }).toString()}`)
@@ -897,10 +904,7 @@ export const serverApi = {
     return request("/api/monitor/requests/answer", { method: "POST", body: JSON.stringify({ id, ...answer }) })
   },
 
-  fetchMonitorThread(conversationId: string): Promise<{
-    conversation: MonitorSnapshotPayload["conversations"][number]
-    messages: Array<{ id: string; role: string; content: string; at?: string | null }>
-  }> {
+  fetchMonitorThread(conversationId: string): Promise<MonitorThreadPayload> {
     const query = new URLSearchParams({ id: conversationId })
     return request(`/api/monitor/conversations/thread?${query.toString()}`)
   },

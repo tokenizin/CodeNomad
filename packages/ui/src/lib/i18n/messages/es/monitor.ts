@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "Fallido o bloqueado",
   "monitor.state.working": "Trabajando",
   "monitor.state.quiet": "Inactivo",
+  "monitor.steps.now": "Haciendo ahora",
+  "monitor.steps.gone": "No se pudo leer este paso.",
+  "monitor.steps.noOutput": "Aún no hay salida.",
+  "monitor.steps.truncated": "Demasiado largo para mostrarlo entero: se muestran el inicio de la entrada y el final de la salida.",
+  "monitor.steps.openAgent": "Abrir subagente",
 }

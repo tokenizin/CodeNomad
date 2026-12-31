@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "נכשל או חסום",
   "monitor.state.working": "בעבודה",
   "monitor.state.quiet": "שקט",
+  "monitor.steps.now": "מתבצע כעת",
+  "monitor.steps.gone": "לא ניתן היה לקרוא את השלב הזה.",
+  "monitor.steps.noOutput": "אין עדיין פלט.",
+  "monitor.steps.truncated": "ארוך מכדי להציג במלואו: מוצגים תחילת הקלט וסוף הפלט.",
+  "monitor.steps.openAgent": "פתיחת סוכן המשנה",
 }

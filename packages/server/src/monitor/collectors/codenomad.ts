@@ -1,6 +1,7 @@
+import type { RunBus } from "../../local-engine/run-bus.js"
 import type { HistoryMessage, LocalSession, LocalEngineStore } from "../../local-engine/store.js"
-import type { ChannelConversation, ChannelMessage, ChannelStatusRow } from "../types.js"
-import { clip, iso, textMessages, type CollectorResult } from "./shared.js"
+import type { ChannelConversation, ChannelStatusRow } from "../types.js"
+import { clip, iso, type CollectorResult } from "./shared.js"
 
 const MAX_SESSIONS = 30
 
@@ -9,7 +10,12 @@ export interface CodeNomadCollectorDeps {
   /** Keys of sessions with a turn running right now (the local engine's `activeRuns`). */
   isRunning: (sessionId: string) => boolean
   startedAt?: number
+  /** The runs going now: their messages so far, and when one moves. */
+  runs?: Pick<RunBus, "live" | "onChange">
 }
+
+export const sessionStatus = (session: LocalSession | undefined, running: boolean): string | null =>
+  running ? "running" : session?.workflow?.status ?? null
 
 export function lastMessagePreview(messages: HistoryMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -24,8 +30,6 @@ export function normalizeCodeNomadSessions(
   deps: Pick<CodeNomadCollectorDeps, "isRunning"> & { preview: (id: string) => string | null },
 ): ChannelConversation[] {
   return sessions.slice(0, MAX_SESSIONS).map((session) => {
-    const running = deps.isRunning(session.id)
-    const status = running ? "running" : session.workflow?.status ?? null
     return {
       id: `codenomad:${session.id}`,
       source: "codenomad" as const,
@@ -33,7 +37,7 @@ export function normalizeCodeNomadSessions(
       peerId: session.id,
       title: session.title?.trim() || session.id,
       preview: deps.preview(session.id) ?? session.folder,
-      status,
+      status: sessionStatus(session, deps.isRunning(session.id)),
       lastMessageAt: iso(session.updatedAt),
       updatedAt: iso(session.updatedAt),
     }
@@ -89,19 +93,4 @@ export function collectCodeNomadMonitor(deps: CodeNomadCollectorDeps): Collector
         ]
       : [],
   }
-}
-
-export function fetchCodeNomadThread(
-  store: Pick<LocalEngineStore, "readHistory">,
-  sessionId: string,
-): ChannelMessage[] {
-  const history = store.readHistory(sessionId).slice(-80)
-  return textMessages(
-    history.map((message) => ({
-      id: message.id,
-      role: message.role === "user" ? "user" : "assistant",
-      content: message.text,
-      at: iso(message.createdAt),
-    })),
-  )
 }

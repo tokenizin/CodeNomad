@@ -1,3 +1,4 @@
+import type { MonitorStep } from "../api-types.js"
 /**
  * Normalized channel monitor model (Ultron, wa, CodeNomad, NomadWorks, OpenCode → single shape).
  */
@@ -22,6 +23,8 @@ export interface ChannelMessage {
   content: string
   at?: string | null
   direction?: "in" | "out"
+  /** Tool calls made after the text, in order. */
+  steps?: MonitorStep[]
 }
 
 export interface ChannelConversation {

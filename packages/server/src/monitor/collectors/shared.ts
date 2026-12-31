@@ -20,6 +20,7 @@ export function iso(value: number | string | null | undefined): string | null {
   return Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : null
 }
 
-export function textMessages(messages: ChannelMessage[]): ChannelMessage[] {
-  return messages.filter((message) => message.content.trim().length > 0)
+/** Messages with something to show: text, or tool steps. */
+export function withContent(messages: ChannelMessage[]): ChannelMessage[] {
+  return messages.filter((message) => message.content.trim().length > 0 || (message.steps?.length ?? 0) > 0)
 }

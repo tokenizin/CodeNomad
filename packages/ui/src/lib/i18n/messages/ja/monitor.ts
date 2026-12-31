@@ -18,4 +18,9 @@ export const monitorMessages = {
   "monitor.state.stuck": "失敗またはブロック",
   "monitor.state.working": "作業中",
   "monitor.state.quiet": "静止中",
+  "monitor.steps.now": "実行中",
+  "monitor.steps.gone": "このステップを読み込めませんでした。",
+  "monitor.steps.noOutput": "まだ出力がありません。",
+  "monitor.steps.truncated": "長すぎるため全体は表示できません。入力の先頭と出力の末尾を表示しています。",
+  "monitor.steps.openAgent": "サブエージェントを開く",
 }

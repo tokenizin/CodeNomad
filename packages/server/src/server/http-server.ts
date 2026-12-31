@@ -68,6 +68,7 @@ import { LocalEngineStore } from "../local-engine/store.js"
 import { activeRuns } from "./routes/local-engine-process.js"
 import { answerLocalAsk } from "./routes/local-engine-answer.js"
 import { pendingAsks } from "../local-engine/pending-asks.js"
+import { runBus } from "../local-engine/run-bus.js"
 import replyFrom from "@fastify/reply-from"
 import { sendUnauthorized, wantsHtml } from "../auth/http-auth.js"
 import { tryBootstrapCloudflareAccessSession } from "../auth/auth-provider.js"
@@ -287,7 +288,7 @@ export function createHttpServer(deps: HttpServerDeps) {
     eventBus: deps.eventBus,
     notifyRegistry,
     logger: deps.logger.child({ component: "channel-monitor" }),
-    codenomad: { store: localEngineStore, isRunning: (id) => activeRuns.has(id) },
+    codenomad: { store: localEngineStore, isRunning: (id) => activeRuns.has(id), runs: runBus },
     localAsks: {
       list: () => pendingAsks.list(),
       read: (sessionKey, requestId) => pendingAsks.read(sessionKey, requestId),

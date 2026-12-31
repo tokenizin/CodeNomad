@@ -42,7 +42,7 @@ import { WorkflowSupervisor } from "../../local-engine/workflows.js"
 import type { Manager } from "../../local-engine/workflows.js"
 import { ReplyParts } from "../../local-engine/reply-parts.js"
 import { pendingAsks } from "../../local-engine/pending-asks.js"
-import { RunBus } from "../../local-engine/run-bus.js"
+import { runBus } from "../../local-engine/run-bus.js"
 import { canWrite, historyForAgent, saveUploads, startStream } from "./local-engine-io.js"
 import type { SavedUploads } from "./local-engine-io.js"
 import { TaskSessions } from "../../local-engine/task-sessions.js"
@@ -73,7 +73,6 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
   /** Lets /abort tell a run it was stopped on purpose (for the saved "(stopped)" note). */
   const abortListeners = new Map<string, () => void>()
   /** The runs going now, for pages that did not start them (GET /attach). */
-  const runBus = new RunBus()
 
   /** Runs workflows in the background and tells the Product Manager when they are done (workflows.ts). */
   const supervisor: WorkflowSupervisor = new WorkflowSupervisor({
@@ -208,6 +207,7 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
       params.send(event)
       if (sessionKey) runBus.publish(sessionKey, event)
     }
+    const replyParts = new ReplyParts()
     if (sessionKey) {
       runBus.start({
         type: "attach",
@@ -217,10 +217,9 @@ export function registerLocalEngineRoutes(app: FastifyInstance, deps: Deps) {
         assistantId: assistantMessageId,
         ...(params.agent ?? params.assistantAgent ? { agent: params.agent ?? params.assistantAgent } : {}),
         ...(params.model ? { model: params.model } : {}),
-      })
+      }, replyParts)
     }
 
-    const replyParts = new ReplyParts()
     const transcript: object[] = []
     // Protocol 2 (the agent runs with NOMAD_PROTOCOL=2): each delegated task gets
     // its own session. Needs a session to hang them on.

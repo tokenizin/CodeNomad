@@ -1,0 +1,68 @@
+/* Tool steps in the channel monitor: one line each in a transcript, and one step in full. */
+
+.monitor-step {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 32px;
+  padding: 0.25rem 0.5rem;
+  margin-top: 0.25rem;
+  border: 1px solid var(--sw-hairline, rgba(255, 255, 255, 0.08));
+  background: var(--sw-bg);
+  color: inherit;
+  font-size: var(--font-size-xs);
+  text-align: start;
+  cursor: pointer;
+}
+
+.monitor-step:hover {
+  background: var(--sw-card);
+}
+
+.monitor-step:focus-visible,
+.monitor-step-text:focus-visible {
+  outline: 2px solid var(--sw-brand);
+  outline-offset: 2px;
+}
+
+.monitor-step-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--sw-text-muted);
+}
+
+.monitor-step-facts {
+  white-space: nowrap;
+  color: var(--sw-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.monitor-step[data-state="working"] .monitor-step-facts,
+.monitor-step[data-state="stuck"] .monitor-step-facts {
+  color: var(--monitor-state);
+}
+
+.monitor-step-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+}
+
+.monitor-step-detail > div {
+  width: 100%;
+}
+
+.monitor-step-text {
+  max-height: 60vh;
+}
+
+@media (max-width: 960px) {
+  .monitor-step {
+    min-height: 44px;
+  }
+}
