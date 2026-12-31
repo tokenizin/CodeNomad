@@ -38,11 +38,13 @@ export interface ChannelConversation {
 }
 
 export interface MonitorAlert {
+  /** The same for the same problem on every poll, so it can be followed over time. */
   id: string
   severity: "info" | "warning" | "error" | "critical"
   code: string
   title: string
   message: string
+  /** When the problem was first seen. */
   at: number
   source?: ChannelSource
 }

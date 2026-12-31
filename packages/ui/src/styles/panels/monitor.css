@@ -64,12 +64,21 @@
   border-left: 3px solid var(--sw-gold, #d4af37);
 }
 
+.monitor-alert-row {
+  display: block;
+}
+
+.monitor-alert-row,
 .monitor-conversation-row {
   cursor: pointer;
   text-align: left;
   width: 100%;
   color: inherit;
   font: inherit;
+}
+
+.monitor-alert-row:disabled {
+  cursor: default;
 }
 
 .monitor-conversation-row[data-selected="true"] {

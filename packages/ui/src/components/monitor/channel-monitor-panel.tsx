@@ -55,6 +55,13 @@ export function ChannelMonitorPanel() {
     setPane("transcript")
   }
 
+  /** Shows the conversations of the channel an alert is about. */
+  const openAlert = (source?: string) => {
+    if (!source) return
+    setSourceFilter(source)
+    setPane("conversations")
+  }
+
   return (
     <div class="monitor-panel">
       <header class="monitor-panel-header">
@@ -134,10 +141,16 @@ export function ChannelMonitorPanel() {
             <Show when={alerts().length > 0} fallback={<p class="monitor-muted">{t("monitor.emptyAlerts")}</p>}>
               <For each={alerts()}>
                 {(alert) => (
-                  <div class="monitor-alert-row" data-severity={alert.severity}>
+                  <button
+                    type="button"
+                    class="monitor-alert-row"
+                    data-severity={alert.severity}
+                    disabled={!alert.source}
+                    onClick={() => openAlert(alert.source)}
+                  >
                     <strong class="text-sm break-words">{alert.title}</strong>
                     <p class="text-xs mt-1 break-words">{alert.message}</p>
-                  </div>
+                  </button>
                 )}
               </For>
             </Show>

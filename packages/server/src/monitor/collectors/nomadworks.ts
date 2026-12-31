@@ -43,7 +43,7 @@ export function summarizeNomadWorks(tasks: TaskStatus[]): { channel: ChannelStat
   const alerts: MonitorAlert[] = []
   if (blocked > 0) {
     alerts.push({
-      id: `nomadworks-blocked-${now}`,
+      id: "nomadworks-blocked",
       severity: "warning",
       code: "CHANNEL_NOMADWORKS_BLOCKED",
       title: "NomadWorks tasks blocked",

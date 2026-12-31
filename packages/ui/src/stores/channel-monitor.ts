@@ -19,11 +19,10 @@ const [threadMessages, setThreadMessages] = createSignal<
 
 let refreshPromise: Promise<void> | null = null
 
-async function refreshMonitor() {
+async function loadSnapshot(fetchSnapshot: () => Promise<MonitorSnapshotPayload>) {
   if (refreshPromise) return refreshPromise
   setLoading(true)
-  refreshPromise = serverApi
-    .fetchMonitorConversations()
+  refreshPromise = fetchSnapshot()
     .then((payload) => {
       setSnapshot({
         updatedAt: payload.updatedAt ?? Date.now(),
@@ -43,6 +42,11 @@ async function refreshMonitor() {
   return refreshPromise
 }
 
+/** Collects fresh data from every channel. Opening the tab reads the last poll instead, which is instant. */
+function refreshMonitor() {
+  return loadSnapshot(() => serverApi.refreshMonitor())
+}
+
 async function loadThread(conversationId: string) {
   setSelectedConversationId(conversationId)
   setThreadLoading(true)
@@ -59,7 +63,7 @@ async function loadThread(conversationId: string) {
 
 function openChannelMonitorTab() {
   setMonitorTabOpen(true)
-  void refreshMonitor()
+  void loadSnapshot(() => serverApi.fetchMonitorConversations())
 }
 
 function closeChannelMonitorTab() {

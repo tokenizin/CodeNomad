@@ -29,6 +29,7 @@ export function registerChannelMonitorRoutes(app: FastifyInstance, deps: Channel
       channels: fresh.channels,
       conversations: fresh.conversations,
       alerts: fresh.alerts,
+      inbox: fresh.inbox,
       updatedAt: fresh.updatedAt,
     })
   })

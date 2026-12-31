@@ -54,7 +54,7 @@ export function summarizeOpenCode(workspaces: WorkspaceDescriptor[]): { channel:
   const now = Date.now()
 
   const alerts: MonitorAlert[] = errored.map((workspace) => ({
-    id: `opencode-error-${workspace.id}-${now}`,
+    id: `opencode-error-${workspace.id}`,
     severity: "warning" as const,
     code: "CHANNEL_OPENCODE_WORKSPACE_ERROR",
     title: "OpenCode instance failed",

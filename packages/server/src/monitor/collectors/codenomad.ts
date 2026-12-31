@@ -78,7 +78,7 @@ export function collectCodeNomadMonitor(deps: CodeNomadCollectorDeps): Collector
     alerts: error
       ? [
           {
-            id: `codenomad-store-${Date.now()}`,
+            id: "codenomad-store",
             severity: "warning",
             code: "CHANNEL_CODENOMAD_STORE",
             title: "Local engine store unreadable",

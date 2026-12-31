@@ -150,6 +150,7 @@
   .monitor-touch,
   .monitor-chip,
   .monitor-inbox-row,
+  .monitor-alert-row,
   .monitor-conversation-row {
     min-height: 44px;
   }

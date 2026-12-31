@@ -876,6 +876,11 @@ export const serverApi = {
     return request("/api/monitor/conversations")
   },
 
+  /** Asks the server to collect from every channel now, instead of reading its last poll. */
+  refreshMonitor(): Promise<MonitorSnapshotPayload> {
+    return request("/api/monitor/refresh", { method: "POST" })
+  },
+
   fetchMonitorThread(conversationId: string): Promise<{
     conversation: MonitorSnapshotPayload["conversations"][number]
     messages: Array<{ id: string; role: string; content: string; at?: string | null }>

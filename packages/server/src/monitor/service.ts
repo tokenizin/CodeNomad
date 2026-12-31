@@ -12,6 +12,7 @@ import type { PendingAsk } from "../local-engine/pending-asks.js"
 import type {
   ChannelConversation,
   ChannelMessage,
+  InboxItem,
   MonitorAlert,
   MonitorSnapshot,
 } from "./types.js"
@@ -28,7 +29,7 @@ export class ChannelMonitorService {
   }
 
   private timer: ReturnType<typeof setInterval> | null = null
-  private running = false
+  private inFlight: Promise<MonitorSnapshot> | null = null
   private readonly alertedKeys = new Set<string>()
 
   constructor(
@@ -47,8 +48,13 @@ export class ChannelMonitorService {
     },
   ) {}
 
+  /** The last poll, with the inbox as it is right now: asks open and close between polls. */
   getSnapshot(): MonitorSnapshot {
-    return this.snapshot
+    return { ...this.snapshot, inbox: this.currentInbox() }
+  }
+
+  private currentInbox(): InboxItem[] {
+    return this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : []
   }
 
   start() {
@@ -66,9 +72,15 @@ export class ChannelMonitorService {
     }
   }
 
-  async refresh(): Promise<MonitorSnapshot> {
-    if (this.running) return this.snapshot
-    this.running = true
+  /** Collects from every source. A call made while one is running waits for that one instead of getting old data. */
+  refresh(): Promise<MonitorSnapshot> {
+    this.inFlight ??= this.collect().finally(() => {
+      this.inFlight = null
+    })
+    return this.inFlight
+  }
+
+  private async collect(): Promise<MonitorSnapshot> {
     try {
       const [ultron, wa, extras] = await Promise.all([
         collectUltronMonitor(),
@@ -76,14 +88,14 @@ export class ChannelMonitorService {
         this.collectInternal(),
       ])
       const conversations = mergeConversations(ultron.conversations, wa.conversations, ...extras.map((r) => r.conversations))
-      const alerts = [...buildAlerts(ultron, wa), ...extras.flatMap((r) => r.alerts)]
+      const alerts = keepFirstSeen([...buildAlerts(ultron, wa), ...extras.flatMap((r) => r.alerts)], this.snapshot.alerts)
 
       const next: MonitorSnapshot = {
         updatedAt: Date.now(),
         channels: [...ultron.channels, ...wa.channels, ...extras.flatMap((r) => r.channels)],
         conversations,
         alerts,
-        inbox: this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : [],
+        inbox: this.currentInbox(),
       }
 
       this.snapshot = next
@@ -96,9 +108,7 @@ export class ChannelMonitorService {
       return next
     } catch (error) {
       this.deps.logger?.warn({ error }, "Channel monitor refresh failed")
-      return this.snapshot
-    } finally {
-      this.running = false
+      return this.getSnapshot()
     }
   }
 
@@ -175,6 +185,12 @@ function mergeConversations(...lists: ChannelConversation[][]): ChannelConversat
   return merged.slice(0, MAX_TOTAL)
 }
 
+/** An alert that was already open keeps the time it was first raised, so its age means something. */
+function keepFirstSeen(alerts: MonitorAlert[], previous: MonitorAlert[]): MonitorAlert[] {
+  const firstSeen = new Map(previous.map((alert) => [alert.id, alert.at]))
+  return alerts.map((alert) => ({ ...alert, at: firstSeen.get(alert.id) ?? alert.at }))
+}
+
 function buildAlerts(
   ultron: Awaited<ReturnType<typeof collectUltronMonitor>>,
   wa: Awaited<ReturnType<typeof collectWaMonitor>>,
@@ -184,7 +200,7 @@ function buildAlerts(
 
   if (!ultron.reachable) {
     alerts.push({
-      id: `ultron-down-${now}`,
+      id: "ultron-down",
       severity: "error",
       code: "CHANNEL_ULTRON_DOWN",
       title: "Ultron unreachable",
@@ -196,7 +212,7 @@ function buildAlerts(
 
   if (!wa.reachable) {
     alerts.push({
-      id: `wa-down-${now}`,
+      id: "wa-down",
       severity: "warning",
       code: "CHANNEL_WA_DOWN",
       title: "wa inbox unreachable",
@@ -209,7 +225,7 @@ function buildAlerts(
   if (wa.reachable && wa.status && wa.status.engine?.live !== true) {
     const session = wa.status.engine?.session
     alerts.push({
-      id: `wa-session-${now}`,
+      id: "wa-session",
       severity: "error",
       code: "CHANNEL_WA_SESSION_DOWN",
       title: "WhatsApp session disconnected",
@@ -221,7 +237,7 @@ function buildAlerts(
 
   if (wa.authRequired) {
     alerts.push({
-      id: `wa-auth-${now}`,
+      id: "wa-auth",
       severity: "warning",
       code: "CHANNEL_WA_AUTH",
       title: "wa monitor not authorised",
@@ -236,7 +252,7 @@ function buildAlerts(
     const severity =
       queueAlert.severity === "critical" ? "critical" : queueAlert.severity === "warning" ? "warning" : "info"
     alerts.push({
-      id: `wa-queue-${now}`,
+      id: "wa-queue",
       severity,
       code: "CHANNEL_WA_QUEUE",
       title: "WhatsApp queue",
@@ -248,7 +264,7 @@ function buildAlerts(
 
   if (wa.status?.stats?.needsReview && wa.status.stats.needsReview > 0) {
     alerts.push({
-      id: `wa-review-${now}`,
+      id: "wa-review",
       severity: "warning",
       code: "CHANNEL_WA_NEEDS_REVIEW",
       title: "Conversations need review",
