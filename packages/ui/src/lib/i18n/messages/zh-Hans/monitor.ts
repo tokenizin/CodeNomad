@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "暂无输出。",
   "monitor.steps.truncated": "内容过长，无法完整显示：仅显示输入的开头和输出的结尾。",
   "monitor.steps.openAgent": "打开子代理",
+  "monitor.view.3d": "3D（试用）",
+  "monitor.scene.hint": "方块越高越紧急。较小的方块是子代理。指向方块可查看名称，点击可打开会话。",
+  "monitor.scene.failed": "此浏览器不支持 3D，因此显示平面方块。",
 }

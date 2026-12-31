@@ -6,8 +6,8 @@ import { formatMonitorTime, sourceKey } from "./monitor-labels"
 /** Beyond this a channel says how many more there are, so a large one cannot dwarf the rest. */
 const MAX_CELLS = 60
 
-/** One channel: its health, one cell per session, and how many are in each state. */
-export function ChannelBlock(props: { channel: OverviewChannel; onOpen: () => void }) {
+/** One channel: its health, one cell per session, and how many are in each state. `compact` leaves out the cells and the rest. */
+export function ChannelBlock(props: { channel: OverviewChannel; compact?: boolean; onOpen: () => void }) {
   const { t } = useI18n()
   const states = () => MONITOR_STATES.filter((state) => props.channel.counts[state] > 0)
   /** An offline channel must not look like one where all is quiet. */
@@ -21,12 +21,14 @@ export function ChannelBlock(props: { channel: OverviewChannel; onOpen: () => vo
         <strong>{MONITOR_SOURCES.includes(props.channel.source) ? t(sourceKey(props.channel.source)) : props.channel.source}</strong>
         <span class="monitor-health" data-health={props.channel.health}>{t(`monitor.health.${props.channel.health}`)}</span>
       </span>
-      <span class="monitor-cells" aria-hidden="true">
-        <For each={props.channel.cells.slice(0, MAX_CELLS)}>{(state) => <span class="monitor-cell" data-state={state} />}</For>
-        <Show when={props.channel.cells.length > MAX_CELLS}>
-          <span class="monitor-muted">+{props.channel.cells.length - MAX_CELLS}</span>
-        </Show>
-      </span>
+      <Show when={!props.compact}>
+        <span class="monitor-cells" aria-hidden="true">
+          <For each={props.channel.cells.slice(0, MAX_CELLS)}>{(state) => <span class="monitor-cell" data-state={state} />}</For>
+          <Show when={props.channel.cells.length > MAX_CELLS}>
+            <span class="monitor-muted">+{props.channel.cells.length - MAX_CELLS}</span>
+          </Show>
+        </span>
+      </Show>
       <span class="monitor-counts">
         <For each={states()} fallback={<span class="monitor-muted">{t("monitor.emptyConversations")}</span>}>
           {(state) => (
@@ -37,10 +39,10 @@ export function ChannelBlock(props: { channel: OverviewChannel; onOpen: () => vo
           )}
         </For>
       </span>
-      <Show when={props.channel.waitingSince}>
+      <Show when={!props.compact && props.channel.waitingSince}>
         <span class="monitor-muted">{t("monitor.overview.waitingSince", { time: formatMonitorTime(props.channel.waitingSince) })}</span>
       </Show>
-      <Show when={props.channel.alerts > 0 || props.channel.unread > 0}>
+      <Show when={!props.compact && (props.channel.alerts > 0 || props.channel.unread > 0)}>
         <span class="monitor-muted">
           {[
             props.channel.alerts > 0 && t("monitor.overview.alerts", { count: props.channel.alerts }),

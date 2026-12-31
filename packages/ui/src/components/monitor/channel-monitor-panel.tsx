@@ -19,6 +19,7 @@ import "../../styles/panels/monitor-inbox.css"
 import "../../styles/panels/monitor-overview.css"
 import "../../styles/panels/monitor-blocks.css"
 import "../../styles/panels/monitor-steps.css"
+import "../../styles/panels/monitor-scene.css"
 
 type View = "overview" | "list"
 type Pane = "overview" | "inbox" | "conversations" | "transcript" | "alerts"
@@ -31,6 +32,8 @@ const PANES: Record<View, Pane[]> = {
 export function ChannelMonitorPanel() {
   const { t } = useI18n()
   const [view, setView] = createSignal<View>("overview")
+  /** Draws the overview's blocks in 3D (a trial). */
+  const [solid, setSolid] = createSignal(false)
   const [pane, setPane] = createSignal<Pane>("overview")
   const [place, setPlace] = createSignal<OverviewPlace>({})
   const [sourceFilter, setSourceFilter] = createSignal<string>("all")
@@ -53,7 +56,13 @@ export function ChannelMonitorPanel() {
   const paneLabel = (id: Pane) => t(`monitor.sections.${id}` as never)
   const titleOf = (conversationId: string) => conversations().find((row) => row.id === conversationId)?.title ?? t("monitor.inbox.unknownAgent")
 
-  const showView = (next: View) => {
+  const chips = [
+    { id: "overview", view: "overview", solid: false },
+    { id: "3d", view: "overview", solid: true },
+    { id: "list", view: "list", solid: false },
+  ] as const
+  const showView = (next: View, inSolid: boolean) => {
+    setSolid(inSolid)
     setView(next)
     setPane(PANES[next][0]!)
   }
@@ -86,12 +95,15 @@ export function ChannelMonitorPanel() {
           <h1 class="monitor-panel-title truncate">{t("monitor.title")}</h1>
         </div>
         <div class="monitor-views" role="group" aria-label={t("monitor.view.label")}>
-          <For each={["overview", "list"] as const}>
-            {(id) => (
-              <button type="button" class="monitor-chip" data-active={view() === id} aria-pressed={view() === id} onClick={() => showView(id)}>
-                {t(`monitor.view.${id}`)}
-              </button>
-            )}
+          <For each={chips}>
+            {(chip) => {
+              const active = () => view() === chip.view && solid() === chip.solid
+              return (
+                <button type="button" class="monitor-chip" data-view={chip.id} data-active={active()} aria-pressed={active()} onClick={() => showView(chip.view, chip.solid)}>
+                  {t(`monitor.view.${chip.id}`)}
+                </button>
+              )
+            }}
           </For>
         </div>
         <button type="button" class="btn-secondary text-xs monitor-touch" disabled={loading()} onClick={() => void refreshMonitor()}>
@@ -182,7 +194,7 @@ export function ChannelMonitorPanel() {
           </section>
         </div>
 
-        <Show when={view() === "list"} fallback={<MonitorOverviewPane place={place()} onGo={goTo} />}>
+        <Show when={view() === "list"} fallback={<MonitorOverviewPane place={place()} solid={solid()} onGo={goTo} />}>
           <section class="monitor-section" data-pane="conversations" aria-label={t("monitor.sections.conversations")}>
             <p class="monitor-muted mb-2">{t("monitor.sections.conversations")}</p>
             <Show when={sources().length > 1}>

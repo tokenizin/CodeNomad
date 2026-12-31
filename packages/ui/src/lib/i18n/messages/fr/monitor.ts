@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "Pas encore de sortie.",
   "monitor.steps.truncated": "Trop long pour être affiché en entier : seuls le début de l’entrée et la fin de la sortie sont affichés.",
   "monitor.steps.openAgent": "Ouvrir le sous-agent",
+  "monitor.view.3d": "3D (essai)",
+  "monitor.scene.hint": "Les blocs plus hauts sont plus urgents. Les plus petits sont des sous-agents. Pointez un bloc pour voir son nom ; cliquez pour ouvrir la session.",
+  "monitor.scene.failed": "La 3D n’est pas disponible dans ce navigateur ; les blocs plats sont affichés.",
 }

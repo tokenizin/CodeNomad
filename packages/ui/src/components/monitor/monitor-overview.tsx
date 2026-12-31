@@ -1,9 +1,10 @@
-import { For, Index, Match, Show, Switch, createEffect, createMemo, on } from "solid-js"
+import { For, Index, Match, Show, Switch, createEffect, createMemo, createSignal, on } from "solid-js"
 import { useI18n } from "../../lib/i18n"
 import { MONITOR_SOURCES, ancestorsOf, buildOverview } from "../../lib/monitor-overview"
 import { snapshot } from "../../stores/channel-monitor"
 import { ChannelBlock, SessionBlock, SessionFacts } from "./monitor-blocks"
 import { sourceKey } from "./monitor-labels"
+import { MonitorScene } from "./monitor-scene"
 import { getToolName } from "../tool-call/utils"
 import { MonitorStepDetail, StepsNow, type OpenStep } from "./monitor-steps"
 import { MonitorTranscript } from "./monitor-transcript"
@@ -17,12 +18,15 @@ export interface OverviewPlace {
 
 /**
  * All channels as blocks, then the sessions of one, then one session, then one tool step of it. The path on top and Escape lead back up.
+ * With `solid` the first two levels are drawn in 3D as well, where the browser can.
  * Lists go by id, so a live update changes a block in place and keeps the focus on it.
  */
-export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place: OverviewPlace) => void }) {
+export function MonitorOverviewPane(props: { place: OverviewPlace; solid?: boolean; onGo: (place: OverviewPlace) => void }) {
   const { t } = useI18n()
   let here: HTMLHeadingElement | undefined
   let section: HTMLElement | undefined
+  const [noScene, setNoScene] = createSignal(false)
+  const solid = () => Boolean(props.solid) && !noScene() && !props.place.conversationId && sources().length > 0
 
   const overview = createMemo(() => buildOverview(snapshot()))
   const sources = createMemo(() => overview().channels.map((channel) => channel.source))
@@ -90,6 +94,18 @@ export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place:
         <h2 ref={here} tabIndex={-1} class="monitor-path-here" aria-current="location">{path()[path().length - 1]!.label}</h2>
       </nav>
 
+      <Show when={props.solid && noScene()}>
+        <p class="monitor-muted mb-2">{t("monitor.scene.failed")}</p>
+      </Show>
+      <Show when={solid()}>
+        <MonitorScene
+          overview={overview()}
+          source={props.place.source}
+          onOpen={({ source, id }) => props.onGo({ source, ...(id ? { conversationId: id } : {}) })}
+          onFail={() => setNoScene(true)}
+        />
+      </Show>
+
       <Switch>
         <Match when={props.place.step}>
           {(step) => (
@@ -140,7 +156,7 @@ export function MonitorOverviewPane(props: { place: OverviewPlace; onGo: (place:
           </For>
         </Match>
 
-        <Match when={true}>
+        <Match when={!solid()}>
           <div class="monitor-blocks" data-level="channels">
             <For each={sources()} fallback={<p class="monitor-muted">{t("monitor.overview.empty")}</p>}>
               {(source) => <Show when={channelOf(source)}>{(entry) => <ChannelBlock channel={entry()} onOpen={() => props.onGo({ source })} />}</Show>}

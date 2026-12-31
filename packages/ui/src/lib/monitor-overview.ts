@@ -27,6 +27,8 @@ export interface OverviewRow {
   row: Conversation
   /** Its own state, or `needsYou` when a sub-agent below it needs a person. */
   state: MonitorState
+  /** Its own state alone. */
+  own: MonitorState
   /** 0 to 100, for sources that report it. */
   progress?: number
   children: string[]
@@ -87,13 +89,12 @@ export function buildOverview(snapshot: MonitorSnapshotPayload | null): MonitorO
   })
 
   const rows = new Map<string, OverviewRow>()
-  const own = new Map<string, MonitorState>()
   const top: string[] = []
   const nested = nestRows<Conversation>([...listed, ...unlisted])
   for (const { row, depth } of nested) {
     const { state, progress } = parseStatus(row.status)
-    own.set(row.id, waiting.has(row.id) ? "needsYou" : state)
-    rows.set(row.id, { row, state: own.get(row.id)!, children: [], ...(progress === undefined ? {} : { progress }) })
+    const own = waiting.has(row.id) ? "needsYou" : state
+    rows.set(row.id, { row, state: own, own, children: [], ...(progress === undefined ? {} : { progress }) })
     if (depth === 0) top.push(row.id)
     else rows.get(row.parentId!)!.children.push(row.id)
   }
@@ -111,7 +112,7 @@ export function buildOverview(snapshot: MonitorSnapshotPayload | null): MonitorO
 
   const channels = sources.map((source): OverviewChannel => {
     const mine = [...rows.values()].filter(({ row }) => row.source === source)
-    const cells = mine.map(({ row }) => own.get(row.id)!).sort((a, b) => urgency(a) - urgency(b))
+    const cells = mine.map((entry) => entry.own).sort((a, b) => urgency(a) - urgency(b))
     const groups = new Map<string, string[]>()
     for (const id of top) {
       const row = rows.get(id)!.row

@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "אין עדיין פלט.",
   "monitor.steps.truncated": "ארוך מכדי להציג במלואו: מוצגים תחילת הקלט וסוף הפלט.",
   "monitor.steps.openAgent": "פתיחת סוכן המשנה",
+  "monitor.view.3d": "תלת־ממד (ניסיון)",
+  "monitor.scene.hint": "בלוקים גבוהים יותר דחופים יותר. הקטנים יותר הם סוכני משנה. הצביעו על בלוק כדי לראות את שמו; לחיצה פותחת את השיחה.",
+  "monitor.scene.failed": "תלת־ממד אינו זמין בדפדפן הזה, ולכן מוצגים הבלוקים השטוחים.",
 }

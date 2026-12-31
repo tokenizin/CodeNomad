@@ -53,4 +53,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "No output yet.",
   "monitor.steps.truncated": "Too long to show in full: the start of the input and the end of the output are shown.",
   "monitor.steps.openAgent": "Open sub-agent",
+  "monitor.view.3d": "3D (trial)",
+  "monitor.scene.hint": "Taller blocks are more urgent. Smaller ones are sub-agents. Point at a block for its name; click it to open the session.",
+  "monitor.scene.failed": "3D is not available in this browser, so the flat blocks are shown.",
 }

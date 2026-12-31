@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "Noch keine Ausgabe.",
   "monitor.steps.truncated": "Zu lang für die vollständige Anzeige: Gezeigt werden der Anfang der Eingabe und das Ende der Ausgabe.",
   "monitor.steps.openAgent": "Unteragent öffnen",
+  "monitor.view.3d": "3D (Test)",
+  "monitor.scene.hint": "Höhere Blöcke sind dringender. Kleinere sind Unteragenten. Zeigen Sie auf einen Block, um den Namen zu sehen; ein Klick öffnet die Sitzung.",
+  "monitor.scene.failed": "3D ist in diesem Browser nicht verfügbar, daher werden die flachen Blöcke angezeigt.",
 }

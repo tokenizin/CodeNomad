@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "まだ出力がありません。",
   "monitor.steps.truncated": "長すぎるため全体は表示できません。入力の先頭と出力の末尾を表示しています。",
   "monitor.steps.openAgent": "サブエージェントを開く",
+  "monitor.view.3d": "3D（試用）",
+  "monitor.scene.hint": "高いブロックほど緊急です。小さいブロックはサブエージェントです。ブロックに合わせると名前が表示され、クリックするとセッションが開きます。",
+  "monitor.scene.failed": "このブラウザーでは 3D を利用できないため、平面のブロックを表示しています。",
 }

@@ -1,0 +1,50 @@
+/* The 3D trial of the channel monitor overview. The canvas has no text: names and tips are HTML over it. */
+
+.monitor-scene {
+  position: relative;
+  overflow: hidden;
+  height: max(24rem, calc(100% - 5rem));
+  margin-bottom: 0.5rem;
+}
+
+/* One channel: its sessions are listed in words below. */
+.monitor-scene[data-level="channel"] {
+  height: max(14rem, 42%);
+}
+
+.monitor-scene canvas {
+  position: absolute;
+  inset: 0;
+}
+
+/* Hangs from the lowest corner of its plate, so it covers none of it. */
+.monitor-scene-label {
+  position: absolute;
+  transform: translate(-100%, 0.25rem);
+  width: max-content;
+  max-width: 18rem;
+}
+
+.monitor-scene-label .monitor-block {
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem;
+}
+
+.monitor-scene-tip {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 0.75rem));
+  max-width: 18rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--sw-brand);
+  background: var(--sw-card);
+  font-size: var(--font-size-xs);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+/* Too narrow for the plates to be told apart. */
+@media (max-width: 640px) {
+  .monitor-chip[data-view="3d"] {
+    display: none;
+  }
+}

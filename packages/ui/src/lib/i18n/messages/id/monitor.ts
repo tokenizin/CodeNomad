@@ -23,4 +23,7 @@ export const monitorMessages = {
   "monitor.steps.noOutput": "Belum ada keluaran.",
   "monitor.steps.truncated": "Terlalu panjang untuk ditampilkan penuh: awal masukan dan akhir keluaran ditampilkan.",
   "monitor.steps.openAgent": "Buka subagen",
+  "monitor.view.3d": "3D (uji coba)",
+  "monitor.scene.hint": "Blok yang lebih tinggi lebih mendesak. Yang lebih kecil adalah subagen. Arahkan ke blok untuk melihat namanya; klik untuk membuka sesi.",
+  "monitor.scene.failed": "3D tidak tersedia di peramban ini, jadi blok datar ditampilkan.",
 }
