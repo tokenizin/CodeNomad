@@ -3,7 +3,7 @@ import path from "path"
 import type { TaskTrack } from "./nomadworks-task-tracks"
 
 /** Root of the repository (set by environment or cwd). */
-const REPO_ROOT = process.env.CLI_WORKSPACE_ROOT || process.cwd()
+export const REPO_ROOT = process.env.CLI_WORKSPACE_ROOT || process.cwd()
 const TASKS_ROOT = path.join(REPO_ROOT, "tasks")
 export const TODO_DIR = path.join(TASKS_ROOT, "todo")
 export const BLOCKED_DIR = path.join(TASKS_ROOT, "blocked")

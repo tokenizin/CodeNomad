@@ -33,6 +33,9 @@ export type ModelThrottleMetrics = {
   latencyP99Ms: number
 }
 
+/** What a model is under right now. */
+export type ModelLoad = { key: ModelKey; queued: number; rateLimited: number }
+
 export class ModelBackpressureError extends Error {
   readonly code = "MODEL_BACKPRESSURE_QUEUE_FULL"
   constructor(message = "Model request queue is full") {
@@ -131,6 +134,10 @@ export class ModelThrottle {
   }
 
   getConfig(): ModelThrottleConfig { return { ...this.config } }
+
+  getLoad(): ModelLoad[] {
+    return [...this.buckets].map(([key, { queue, metrics }]) => ({ key, queued: queue.length, rateLimited: metrics.rateLimitResponses }))
+  }
 
   getMetrics(): ModelThrottleMetrics[] {
     return [...this.buckets.values()].map(({ metrics }) => ({

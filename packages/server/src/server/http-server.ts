@@ -64,6 +64,10 @@ import { registerWorkspaceRoutes } from "./routes/workspaces.js"
 import { registerWorktreeRoutes } from "./routes/worktrees.js"
 import { registerChannelMonitorRoutes } from "./routes/channel-monitor.js"
 import { ChannelMonitorService } from "../monitor/service.js"
+import { registerControlRoutes } from "./routes/control.js"
+import { ControlService } from "../control/service.js"
+import { REPO_ROOT, resolveTaskFile } from "./routes/nomadworks-bridge-model.js"
+import { listTasks } from "./routes/nomadworks-bridge-watch.js"
 import { LocalEngineStore } from "../local-engine/store.js"
 import { activeRuns } from "./routes/local-engine-process.js"
 import { answerLocalAsk } from "./routes/local-engine-answer.js"
@@ -284,24 +288,33 @@ export function createHttpServer(deps: HttpServerDeps) {
   const notifyRegistry = new NotifyRegistry()
   // One store shared by the local-engine routes and the monitor: it caches sessions.json in memory.
   const localEngineStore = new LocalEngineStore(deps.settings.getDataDir())
+  const openCodeInstances = {
+    listWorkspaces: () => deps.workspaceManager.list(),
+    getPort: (id: string) => deps.workspaceManager.getInstancePort(id),
+    getAuthorization: (id: string) => deps.workspaceManager.getInstanceAuthorizationHeader(id),
+  }
+  const localRuns = { store: localEngineStore, isRunning: (id: string) => activeRuns.has(id), runs: runBus }
   const channelMonitor = new ChannelMonitorService({
     eventBus: deps.eventBus,
     notifyRegistry,
     logger: deps.logger.child({ component: "channel-monitor" }),
-    codenomad: { store: localEngineStore, isRunning: (id) => activeRuns.has(id), runs: runBus },
+    codenomad: localRuns,
     localAsks: {
       list: () => pendingAsks.list(),
       read: (sessionKey, requestId) => pendingAsks.read(sessionKey, requestId),
       answer: (sessionKey, requestId, answer) => answerLocalAsk(localEngineStore, sessionKey, requestId, answer),
       onChange: (listener) => pendingAsks.onChange(listener),
     },
-    opencode: {
-      listWorkspaces: () => deps.workspaceManager.list(),
-      getPort: (id) => deps.workspaceManager.getInstancePort(id),
-      getAuthorization: (id) => deps.workspaceManager.getInstanceAuthorizationHeader(id),
-    },
+    opencode: openCodeInstances,
   })
   channelMonitor.start()
+  const control = new ControlService({
+    conversations: () => channelMonitor.getSnapshot().conversations,
+    opencode: openCodeInstances,
+    codenomad: localRuns,
+    tasks: { list: listTasks, root: REPO_ROOT, file: (id) => resolveTaskFile(id)?.filePath ?? null },
+    modelLoad: () => modelThrottle.getLoad(),
+  })
 
   notifyRegistry.setBroadcast((envelope) => {
     // Broadcast to all connected tokidapp WS sockets
@@ -489,6 +502,7 @@ export function createHttpServer(deps: HttpServerDeps) {
   registerBackgroundProcessRoutes(app, { backgroundProcessManager })
   registerNotificationRoutes(app, { notifyRegistry })
   registerChannelMonitorRoutes(app, { channelMonitor })
+  registerControlRoutes(app, { control })
   registerChoiceRoutes(app, { eventBus: deps.eventBus })
   registerWikiLintRoutes(app)
   registerRefreshModelsRoutes(app)

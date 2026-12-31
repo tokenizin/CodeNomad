@@ -48,6 +48,7 @@ import type {
   MonitorSnapshotPayload,
   MonitorStepPayload,
   MonitorThreadPayload,
+  WorkMapPayload,
   WorkspaceExecResponse,
   WorkspaceFileResponse,
   WorkspaceFileSearchResponse,
@@ -879,6 +880,11 @@ export const serverApi = {
       method: "POST",
       body: JSON.stringify({ keepCount: options?.keepCount ?? 20 }),
     })
+  },
+
+  /** Mistro Control: all work going on, in every tool. */
+  fetchWorkMap(): Promise<WorkMapPayload> {
+    return request("/api/control/map")
   },
 
   fetchMonitorConversations(): Promise<MonitorSnapshotPayload> {

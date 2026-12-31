@@ -16,6 +16,7 @@ import { settingsMessages } from "./settings"
 import { timeMessages } from "./time"
 import { toolCallMessages } from "./toolCall"
 import { voiceConversationMessages } from "./voice-conversation"
+import { controlMessages } from "./control"
 import { monitorMessages } from "./monitor"
 import { voiceRecordingsMessages } from "./voiceRecordings"
 import { mergeMessageParts } from "../merge"
@@ -40,5 +41,6 @@ export const enMessages = mergeMessageParts(
   commandMessages,
   voiceConversationMessages,
   monitorMessages,
+  controlMessages,
   voiceRecordingsMessages,
 )

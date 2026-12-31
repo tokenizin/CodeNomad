@@ -10,6 +10,7 @@ import { logMessages } from "./logs"
 import { markdownMessages } from "./markdown"
 import { messagingMessages } from "./messaging"
 import { modelSyncBulkMessages } from "./modelSyncBulk"
+import { controlMessages } from "./control"
 import { monitorMessages } from "./monitor"
 import { remoteAccessMessages } from "./remoteAccess"
 import { sessionMessages } from "./session"
@@ -36,6 +37,7 @@ export const jaMessages = mergeMessageParts(
   settingsMessages,
   modelSyncBulkMessages,
   monitorMessages,
+  controlMessages,
   remoteAccessMessages,
   commandMessages,
   voiceRecordingsMessages,
