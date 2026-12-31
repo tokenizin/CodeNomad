@@ -610,6 +610,8 @@ export interface MonitorSnapshotPayload {
     source: MonitorChannelSource
     channel: string
     peerId: string
+    /** The row this one works for: a sub-agent's parent session. */
+    parentId?: string
     title: string
     preview?: string | null
     status?: string | null

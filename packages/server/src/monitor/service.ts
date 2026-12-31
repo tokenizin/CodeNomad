@@ -7,7 +7,8 @@ import { collectCodeNomadMonitor, fetchCodeNomadThread, type CodeNomadCollectorD
 import { collectNomadWorksMonitor, fetchNomadWorksThread } from "./collectors/nomadworks.js"
 import { collectOpenCodeMonitor, fetchOpenCodeThread, type OpenCodeCollectorDeps } from "./collectors/opencode.js"
 import type { CollectorResult } from "./collectors/shared.js"
-import { inboxFrom } from "./collectors/inbox.js"
+import { inboxFrom, openCodeInbox } from "./collectors/inbox.js"
+import { OpenCodeAsks } from "./opencode-asks.js"
 import type { PendingAsk } from "../local-engine/pending-asks.js"
 import type {
   ChannelConversation,
@@ -30,6 +31,8 @@ export class ChannelMonitorService {
 
   private timer: ReturnType<typeof setInterval> | null = null
   private inFlight: Promise<MonitorSnapshot> | null = null
+  private stopListening: (() => void) | null = null
+  private readonly openCodeAsks = new OpenCodeAsks()
   private readonly alertedKeys = new Set<string>()
 
   constructor(
@@ -50,16 +53,31 @@ export class ChannelMonitorService {
 
   /** The last poll, with the inbox as it is right now: asks open and close between polls. */
   getSnapshot(): MonitorSnapshot {
-    return { ...this.snapshot, inbox: this.currentInbox() }
+    return this.withInbox(this.snapshot)
+  }
+
+  /** Puts the open asks on a snapshot, and marks the conversations they belong to as waiting. */
+  private withInbox(snapshot: MonitorSnapshot): MonitorSnapshot {
+    const inbox = this.currentInbox()
+    const waiting = new Set(inbox.map((item) => item.conversationId))
+    return {
+      ...snapshot,
+      inbox,
+      conversations: snapshot.conversations.map((row) => (waiting.has(row.id) ? { ...row, status: "waiting" } : row)),
+    }
   }
 
   private currentInbox(): InboxItem[] {
-    return this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : []
+    const local = this.deps.pendingAsks ? inboxFrom(this.deps.pendingAsks()) : []
+    return [...local, ...openCodeInbox(this.openCodeAsks.list())].sort((a, b) => a.since.localeCompare(b.since))
   }
 
   start() {
     if (this.timer) return
     const pollMs = Number.parseInt(process.env.CHANNEL_MONITOR_POLL_MS || String(DEFAULT_POLL_MS), 10) || DEFAULT_POLL_MS
+    this.stopListening = this.deps.eventBus.onEvent((event) => {
+      if (this.openCodeAsks.track(event)) this.publishAsks()
+    })
     void this.refresh()
     this.timer = setInterval(() => void this.refresh(), pollMs)
     this.deps.logger?.info({ pollMs }, "Channel monitor polling started")
@@ -70,6 +88,19 @@ export class ChannelMonitorService {
       clearInterval(this.timer)
       this.timer = null
     }
+    this.stopListening?.()
+    this.stopListening = null
+  }
+
+  /** Sends an ask to open pages at once. A session the last poll did not see yet needs a new poll for its title. */
+  private publishAsks() {
+    if (!this.snapshot.updatedAt) return
+    const snapshot = this.getSnapshot()
+    this.deps.eventBus.publish({ type: "monitor.updated", snapshot })
+    const known = new Set(snapshot.conversations.map((row) => row.id))
+    if (snapshot.inbox.every((item) => known.has(item.conversationId))) return
+    // A poll already going may have started too early to see it.
+    void Promise.resolve(this.inFlight).then(() => this.refresh())
   }
 
   /** Collects from every source. A call made while one is running waits for that one instead of getting old data. */
@@ -95,17 +126,18 @@ export class ChannelMonitorService {
         channels: [...ultron.channels, ...wa.channels, ...extras.flatMap((r) => r.channels)],
         conversations,
         alerts,
-        inbox: this.currentInbox(),
+        inbox: [],
       }
 
       this.snapshot = next
+      const current = this.getSnapshot()
       this.deps.eventBus.publish({
         type: "monitor.updated",
-        snapshot: next,
+        snapshot: current,
       })
 
       this.emitNotifyAlerts(alerts)
-      return next
+      return current
     } catch (error) {
       this.deps.logger?.warn({ error }, "Channel monitor refresh failed")
       return this.getSnapshot()
@@ -118,7 +150,7 @@ export class ChannelMonitorService {
     const { codenomad, opencode, nomadworks } = this.deps
     if (codenomad) jobs.push(Promise.resolve().then(() => collectCodeNomadMonitor(codenomad)))
     if (nomadworks !== false) jobs.push(collectNomadWorksMonitor())
-    if (opencode) jobs.push(collectOpenCodeMonitor(opencode))
+    if (opencode) jobs.push(collectOpenCodeMonitor(opencode, this.openCodeAsks))
     const settled = await Promise.allSettled(jobs)
     return settled.flatMap((result) => {
       if (result.status === "fulfilled") return [result.value]

@@ -29,6 +29,8 @@ export interface ChannelConversation {
   source: ChannelSource
   channel: string
   peerId: string
+  /** The row this one works for: a sub-agent's parent session. Set only when that row is listed too. */
+  parentId?: string
   title: string
   preview?: string | null
   status?: string | null

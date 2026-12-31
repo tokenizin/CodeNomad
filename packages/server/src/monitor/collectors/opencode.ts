@@ -1,10 +1,13 @@
 import type { WorkspaceDescriptor } from "../../api-types.js"
 import type { ChannelConversation, ChannelMessage, ChannelStatusRow, MonitorAlert } from "../types.js"
+import type { AskRow, OpenCodeAsks } from "../opencode-asks.js"
 import { iso, textMessages, type CollectorResult } from "./shared.js"
 
 const MAX_SESSIONS_PER_WORKSPACE = 15
 const MAX_SESSIONS = 50
 const FETCH_TIMEOUT_MS = 4000
+const RECENT_MS = 10 * 60_000
+const MAX_FOLDERS = 8
 
 export interface OpenCodeCollectorDeps {
   listWorkspaces: () => WorkspaceDescriptor[]
@@ -92,40 +95,129 @@ export function summarizeOpenCode(workspaces: WorkspaceDescriptor[]): { channel:
   }
 }
 
-export function normalizeOpenCodeSessions(workspace: WorkspaceDescriptor, sessions: OpenCodeSession[]): ChannelConversation[] {
-  return sessions
-    .filter((session) => session?.id && !session.parentID)
-    .sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
-    .slice(0, MAX_SESSIONS_PER_WORKSPACE)
+/**
+ * The rows of one workspace: its latest top-level sessions, plus every sub-agent that is running or waiting for a
+ * person, with the sessions above it. Finished sub-agents are left out.
+ */
+export function normalizeOpenCodeSessions(
+  workspace: WorkspaceDescriptor,
+  sessions: OpenCodeSession[],
+  live: { busy?: ReadonlySet<string>; waiting?: ReadonlySet<string> } = {},
+): ChannelConversation[] {
+  const byId = new Map(sessions.filter((session) => session?.id).map((session) => [session.id, session]))
+  const updated = (session: OpenCodeSession) => session.time?.updated ?? session.time?.created ?? 0
+  const kept = new Set(
+    [...byId.values()]
+      .filter((session) => !session.parentID)
+      .sort((a, b) => updated(b) - updated(a))
+      .slice(0, MAX_SESSIONS_PER_WORKSPACE)
+      .map((session) => session.id),
+  )
+  for (const id of [...(live.busy ?? []), ...(live.waiting ?? [])]) {
+    for (let session = byId.get(id); session && !kept.has(session.id); session = byId.get(session.parentID ?? "")) {
+      kept.add(session.id)
+    }
+  }
+
+  const rowId = (id: string) => `opencode:${workspace.id}:${id}`
+  return [...kept]
+    .map((id) => byId.get(id) as OpenCodeSession)
+    .sort((a, b) => updated(b) - updated(a))
     .map((session) => ({
-      id: `opencode:${workspace.id}:${session.id}`,
+      id: rowId(session.id),
       source: "opencode" as const,
       channel: workspace.id,
       peerId: session.id,
+      ...(session.parentID && kept.has(session.parentID) ? { parentId: rowId(session.parentID) } : {}),
       title: session.title?.trim() || session.id,
       preview: workspace.name || session.directory || workspace.path,
-      status: null,
-      lastMessageAt: iso(session.time?.updated ?? session.time?.created),
-      updatedAt: iso(session.time?.updated ?? session.time?.created),
+      status: live.busy?.has(session.id) ? "running" : null,
+      lastMessageAt: iso(updated(session)),
+      updatedAt: iso(updated(session)),
     }))
 }
 
-export async function collectOpenCodeMonitor(deps: OpenCodeCollectorDeps): Promise<CollectorResult> {
+/** Reads one instance: its sessions, what is running, and the requests that wait for a person. */
+async function collectWorkspace(
+  deps: OpenCodeCollectorDeps,
+  workspace: WorkspaceDescriptor,
+  asks: OpenCodeAsks | undefined,
+): Promise<ChannelConversation[]> {
+  const revision = asks?.revision(workspace.id) ?? 0
+  const listed = await instanceJson<OpenCodeSession[]>(deps, workspace.id, "/session")
+  if (!Array.isArray(listed)) return []
+  const sessions = new Map(listed.filter((session) => session?.id).map((session) => [session.id, session]))
+  /** Sessions too old, or too new, for the list are read one by one, with the ones above them. */
+  const load = async (id: string | undefined): Promise<void> => {
+    if (!id) return
+    if (!sessions.has(id)) {
+      const session = await instanceJson<OpenCodeSession>(deps, workspace.id, `/session/${encodeURIComponent(id)}`)
+      if (session?.id !== id) return
+      sessions.set(id, session)
+    }
+    const parentId = sessions.get(id)?.parentID
+    if (parentId && !sessions.has(parentId)) await load(parentId)
+  }
+  const waitingBefore = [...(asks?.sessionIds(workspace.id) ?? [])]
+  await Promise.all(waitingBefore.map(load))
+
+  // Run state and requests belong to one folder each. Asking about a folder starts OpenCode in it, so only folders where
+  // something is going on are asked: those of waiting sessions and of sessions that changed lately.
+  const active = [
+    ...waitingBefore.map((id) => sessions.get(id)),
+    ...[...sessions.values()].filter((session) => (session.time?.updated ?? 0) > Date.now() - RECENT_MS),
+  ]
+  const folders = new Set(active.map((session) => session?.directory).filter((folder): folder is string => Boolean(folder)))
+  folders.delete(workspace.path)
+  const scopes = [workspace.path, ...[...folders].slice(0, MAX_FOLDERS)]
+  const polled = await Promise.all(
+    scopes.map(async (folder) => {
+      const query = folder === workspace.path ? "" : `?directory=${encodeURIComponent(folder)}`
+      const [status, permissions, questions] = await Promise.all([
+        instanceJson<Record<string, { type?: string }>>(deps, workspace.id, `/session/status${query}`),
+        instanceJson<AskRow[]>(deps, workspace.id, `/permission${query}`),
+        instanceJson<AskRow[]>(deps, workspace.id, `/question${query}`),
+      ])
+      return { folder, status, permissions, questions }
+    }),
+  )
+
+  const known = polled.filter((scope) => scope.status !== null)
+  const busy = new Set(
+    known.flatMap((scope) => Object.entries(scope.status ?? {}).filter(([, state]) => state?.type !== "idle").map(([id]) => id)),
+  )
+  const rows = (lists: Array<AskRow[] | null>) => lists.flatMap((list) => (Array.isArray(list) ? list : []))
+  asks?.reconcile(workspace.id, {
+    revision,
+    permissions: rows(known.map((scope) => scope.permissions)),
+    questions: rows(known.map((scope) => scope.questions)),
+    busy,
+    covered: new Set(
+      [...sessions.values()].filter((session) => known.some((scope) => scope.folder === session.directory)).map((session) => session.id),
+    ),
+  })
+
+  const waiting = asks?.sessionIds(workspace.id) ?? new Set<string>()
+  await Promise.all([...busy, ...waiting].map(load))
+  return normalizeOpenCodeSessions(workspace, [...sessions.values()], { busy, waiting })
+}
+
+export async function collectOpenCodeMonitor(deps: OpenCodeCollectorDeps, asks?: OpenCodeAsks): Promise<CollectorResult> {
   const workspaces = deps.listWorkspaces()
   const { channel, alerts } = summarizeOpenCode(workspaces)
 
   const ready = workspaces.filter((workspace) => workspace.status === "ready")
-  const perWorkspace = await Promise.all(
-    ready.map(async (workspace) => {
-      const sessions = await instanceJson<OpenCodeSession[]>(deps, workspace.id, "/session")
-      return Array.isArray(sessions) ? normalizeOpenCodeSessions(workspace, sessions) : []
-    }),
-  )
+  const rows = (await Promise.all(ready.map((workspace) => collectWorkspace(deps, workspace, asks)))).flat()
 
-  const conversations = perWorkspace
-    .flat()
-    .sort((a, b) => (Date.parse(b.updatedAt ?? "") || 0) - (Date.parse(a.updatedAt ?? "") || 0))
+  // Rows with something going on, and the sessions above them, are never the ones cut.
+  const parents = new Set(rows.map((row) => row.parentId))
+  const waiting = new Set((asks?.list() ?? []).map((ask) => ask.sessionId))
+  const live = (row: ChannelConversation) => row.status !== null || waiting.has(row.peerId) || parents.has(row.id)
+  const time = (row: ChannelConversation) => Date.parse(row.updatedAt ?? "") || 0
+  const conversations = [...rows]
+    .sort((a, b) => Number(live(b)) - Number(live(a)) || time(b) - time(a))
     .slice(0, MAX_SESSIONS)
+    .sort((a, b) => time(b) - time(a))
 
   return {
     channels: [{ ...channel, lastMessageAt: conversations[0]?.lastMessageAt ?? null }],

@@ -77,6 +77,16 @@
   font: inherit;
 }
 
+/* Sub-agents sit under the session they work for. */
+.monitor-conversation-row {
+  margin-left: calc(var(--monitor-depth, 0) * 1rem);
+  width: calc(100% - var(--monitor-depth, 0) * 1rem);
+}
+
+.monitor-conversation-row[data-waiting="true"] {
+  border-left: 3px solid var(--sw-gold, #d4af37);
+}
+
 .monitor-alert-row:disabled {
   cursor: default;
 }

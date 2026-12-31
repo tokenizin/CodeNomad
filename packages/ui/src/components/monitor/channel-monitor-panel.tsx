@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js"
 import { ArrowLeft, Loader2, Radio } from "lucide-solid"
 import { useI18n } from "../../lib/i18n"
+import { nestRows } from "../../lib/monitor-tree"
 import {
   loadThread,
   loading,
@@ -42,7 +43,7 @@ export function ChannelMonitorPanel() {
     return KNOWN_SOURCES.filter((source) => present.has(source as never))
   })
   const visibleConversations = createMemo(() =>
-    sourceFilter() === "all" ? conversations() : conversations().filter((row) => row.source === sourceFilter()),
+    nestRows(sourceFilter() === "all" ? conversations() : conversations().filter((row) => row.source === sourceFilter())),
   )
 
   const sourceLabel = (source: string) => (KNOWN_SOURCES.includes(source) ? t(`monitor.source.${source}` as never) : source)
@@ -181,10 +182,12 @@ export function ChannelMonitorPanel() {
             fallback={<p class="monitor-muted">{t("monitor.emptyConversations")}</p>}
           >
             <For each={visibleConversations()}>
-              {(row) => (
+              {({ row, depth }) => (
                 <button
                   type="button"
                   class="monitor-conversation-row"
+                  data-waiting={row.status === "waiting"}
+                  style={{ "--monitor-depth": Math.min(depth, 3) }}
                   data-selected={selectedConversationId() === row.id}
                   onClick={() => openConversation(row.id)}
                 >
