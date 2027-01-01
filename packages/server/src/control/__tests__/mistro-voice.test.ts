@@ -4,8 +4,10 @@ import { EventEmitter } from "events"
 import { Mistro } from "../assistant"
 import { Proposals } from "../proposals"
 import type { WorkMapPayload } from "../types"
-import { setMistro } from "../voice"
+import { setMistro, setMistroSession } from "../voice"
+import { descendVoiceEngine, markEngineAttempted } from "../../server/routes/tokidapp-voice-engines"
 import { attachVoiceSocket } from "../../server/routes/tokidapp-voice-socket"
+import { getActiveVoiceEngine } from "../../plugins/tokidapp/concierge/voice-fallback"
 import { pcm16ToWav } from "../../plugins/tokidapp/concierge/ultron-client"
 
 const originalFetch = globalThis.fetch
@@ -95,3 +97,31 @@ it("a spoken request only leaves a proposal, and the next turn still knows what 
   expect(mistro.state().turns).toHaveLength(4)
   ws.emit("close")
 }, 15_000)
+
+it("never leaves this machine, whatever engine is asked for or fails", async () => {
+  const mistro = { instructions: async () => "You are Mistro", state: () => ({}), record: () => {} } as unknown as Mistro
+  setMistro(mistro)
+  const ws = new FakeSocket()
+  attachVoiceSocket(ws as never, "owner-2")
+  const session = "voice_owner-2"
+  for (const engine of ["openai", "deepgram", "ornith", "nomadworks-pma", "browser", undefined]) {
+    ws.emit("message", JSON.stringify({ type: "voice_start", engine, role: "mistro" }), false)
+    expect(getActiveVoiceEngine(session)).toBe("ultron")
+  }
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  expect(ws.sent.filter((message) => message.type === "voice_ready").every((message) => message.engine === "ultron")).toBe(true)
+
+  // Both local engines failed: it says so, and goes no further.
+  ws.sent = []
+  markEngineAttempted(session, "local")
+  expect(descendVoiceEngine(session, "ultron", ws, undefined, "ultron unavailable")).toBe(false)
+  expect(descendVoiceEngine(session, "local", ws, undefined, "whisper unavailable")).toBe(false)
+  expect(ws.sent.map((message) => [message.type, message.fallbackExhausted])).toEqual([["error", true], ["error", true]])
+  expect(ws.sent[0]!.content).toContain("stays on this machine")
+
+  // Any other conversation keeps the usual chain.
+  setMistroSession(session, false)
+  expect(descendVoiceEngine(session, "local", ws, undefined, "whisper unavailable")).toBe(true)
+  expect(ws.sent.some((message) => message.type === "voice_fallback" && message.to === "browser")).toBe(true)
+  ws.emit("close")
+})

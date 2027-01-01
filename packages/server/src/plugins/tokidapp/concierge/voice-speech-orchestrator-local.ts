@@ -1,4 +1,5 @@
 import { AudioBuffer } from "./audio-buffer"
+import { isMistroSession } from "../../../control/voice"
 import type { ChatMessage, CreateVoiceSessionParams, StatusCallback, VoiceSession, VoiceSessionStatus } from "./voice-speech-orchestrator-types"
 import { LOCAL_VOICE_NO_CLOUD, LOG_PREFIX, callLLMWithFallback } from "./voice-speech-orchestrator-llm"
 import { createLocalSTTConnection } from "./local-stt"
@@ -326,7 +327,7 @@ export function createLocalSession(params: CreateVoiceSessionParams): VoiceSessi
       }))
 
       const llmResponse = await callLLMWithFallback(llmMessages, [], {
-        allowCloud: !LOCAL_VOICE_NO_CLOUD ? true : false,
+        allowCloud: !LOCAL_VOICE_NO_CLOUD && !isMistroSession(sessionId),
       })
 
       // Model comes off the response: this chain can fall through from local

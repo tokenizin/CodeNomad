@@ -14,7 +14,7 @@ import type { StarGuardJwtHandler } from "../../auth/starguard-jwt"
 import type { AuthManager } from "../../auth/manager"
 import { authenticateVoiceUpgrade } from "./voice-socket-auth"
 import { setOwnerSession } from "../ws-socket-registry"
-import { recordSpeech, setMistroSession } from "../../control/voice"
+import { MISTRO_ENGINES, recordSpeech, setMistroSession } from "../../control/voice"
 import { handleWorkspaceMessage } from "./socket-workspace-messages"
 import type { SocketContext } from "./socket-workspace-messages"
 
@@ -95,8 +95,7 @@ export function attachVoiceSocket(ws: WebSocket, userId: string) {
         const mistro = msg.role === "mistro"
         if (setMistroSession(sessionId, mistro)) teardownAllVoiceEngines(sessionId, "replace")
         const requested = parseVoiceEngine(msg.engine)
-        // These two bring a persona and tools of their own.
-        const engine = mistro && (requested === "ornith" || requested === "nomadworks-pma") ? "ultron" : requested
+        const engine = mistro && !MISTRO_ENGINES.includes(requested) ? MISTRO_ENGINES[0]! : requested
         console.log("[voice-ws] voice_start received, engine:", engine, "REALTIME_ENABLED:", REALTIME_ENABLED)
         setActiveVoiceEngine(sessionId, engine)
         // A fresh voice_start restarts the descent from the requested tier.

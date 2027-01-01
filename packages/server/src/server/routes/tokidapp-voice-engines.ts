@@ -11,11 +11,8 @@ import { defaultLocalTtsVoice } from "../../plugins/tokidapp/concierge/voxcpm-tt
 import { execSync } from "child_process"
 import { getDigest as getWarmDigest } from "../../plugins/tokidapp/concierge/knowledge-cache"
 import { normalizeRealtimeVoice } from "../../plugins/tokidapp/concierge/realtime-voices"
-import { mistroInstructions } from "../../control/voice"
+import { MISTRO_ENGINES, isMistroSession, mistroInstructions } from "../../control/voice"
 import { removeOrnithSession } from "../../plugins/tokidapp/concierge/ornith-realtime"
-
-/** What a session has to know: Mistro's own, or the usual. */
-const voiceInstructions = async (sessionId: string, userId?: string) => (await mistroInstructions(sessionId)) ?? buildVoiceEnrichedInstructions(userId)
 
 /** Build digest + session/workspace + Obsidian vault + WikiLint health for voice prompts. */
 async function buildVoiceEnrichedInstructions(userId?: string): Promise<string> {
@@ -135,19 +132,24 @@ export function descendVoiceEngine(
 ): boolean {
   markEngineAttempted(sessionId, from)
 
+  const mistro = isMistroSession(sessionId)
+  const chain = mistro ? MISTRO_ENGINES : getVoiceFallbackChain()
   const next = getNextFallbackEngine(from, {
+    chain,
     attempted: voiceEngineAttempts.get(sessionId),
     isAvailable: isEngineAvailable as (engine: VoiceEngine) => boolean,
   })
 
   if (!next) {
     console.error(
-      `[voice-ws] fallback chain exhausted after ${from} (chain: ${getVoiceFallbackChain().join(" → ")})`,
+      `[voice-ws] fallback chain exhausted after ${from} (chain: ${chain.join(" → ")})`,
     )
     socketRef.send(
       JSON.stringify({
         type: "error",
-        content: `Voice unavailable — every engine in the fallback chain failed (last: ${from}).`,
+        content: mistro
+          ? "Mistro's voice stays on this machine, and neither Ultron nor the local voice engine is working."
+          : `Voice unavailable — every engine in the fallback chain failed (last: ${from}).`,
         engine: from,
         fallbackExhausted: true,
       }),
@@ -250,7 +252,7 @@ export async function startUltronVoiceSession(
     endOrchestratorVoiceSession(sessionId)
 
     const userId = sessionId.startsWith("voice_") ? sessionId.slice(6) : sessionId
-    const enrichedInstructions = await voiceInstructions(sessionId, userId)
+    const enrichedInstructions = (await mistroInstructions(sessionId)) ?? (await buildVoiceEnrichedInstructions(userId))
     const voice = typeof requestedVoice === "string" && requestedVoice !== "ultron" ? requestedVoice : undefined
 
     const session = await createAndRegisterVoiceSession({
@@ -630,7 +632,7 @@ export async function startVoiceRealtimeSession(
   if (!getRealtimeSession(sessionId)) {
     console.log("[voice-ws] no existing session, creating new OpenAI Realtime session")
 
-    const baseInstructions = await voiceInstructions(sessionId, userId)
+    const baseInstructions = await buildVoiceEnrichedInstructions(userId)
 
     // Inject agent persona instructions if an agent is selected
     const personaInstructions = buildAgentPersonaInstructions(agentId)
@@ -715,7 +717,7 @@ export async function startDeepgramVoiceSession(
   // Extract userId from sessionId (format: "voice_${userId}")
   const userId = sessionId.startsWith("voice_") ? sessionId.slice(6) : undefined
 
-  const enrichedInstructions = await voiceInstructions(sessionId, userId)
+  const enrichedInstructions = await buildVoiceEnrichedInstructions(userId)
 
   // Create Deepgram session
   await createDeepgramSession({

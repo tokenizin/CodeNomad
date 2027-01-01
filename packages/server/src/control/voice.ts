@@ -1,9 +1,14 @@
 /**
- * Lets a voice session speak as Mistro. The engines ask here for their instructions and tools; a session that is not
+ * Lets a voice session speak as Mistro, on this machine only: work titles and goals must not reach a cloud engine, so
+ * only the engines below know of it. They ask here for their instructions and tools; a session that is not
  * Mistro's gets back what it came with. Mistro has its own few tools and no others, whatever a model asks for.
  */
+import type { VoiceEngine } from "../plugins/tokidapp/concierge/voice-fallback.js"
 import type { Mistro } from "./assistant.js"
 import { MISTRO_TOOLS, isMistroTool } from "./tools.js"
+
+/** In the order they are tried. Not the browser's own speech: it may send the audio to the browser's maker. */
+export const MISTRO_ENGINES: VoiceEngine[] = ["ultron", "local"]
 
 let mistro: Mistro | null = null
 const sessions = new Set<string>()
@@ -26,10 +31,10 @@ export async function mistroInstructions(sessionId: string): Promise<string | nu
   return mistro && isMistroSession(sessionId) ? mistro.instructions(true) : null
 }
 
-/** `chat` engines take the chat completions form, in which each definition sits under `function`. */
-export function voiceTools<T>(sessionId: string, tools: T, form: "realtime" | "chat"): T {
+/** In the chat completions form, in which each definition sits under `function`. */
+export function voiceTools<T>(sessionId: string, tools: T): T {
   if (!isMistroSession(sessionId)) return tools
-  return (form === "realtime" ? MISTRO_TOOLS : MISTRO_TOOLS.map(({ type, ...definition }) => ({ type, function: definition }))) as unknown as T
+  return MISTRO_TOOLS.map(({ type, ...definition }) => ({ type, function: definition })) as unknown as T
 }
 
 /** Null when the tool is not for Mistro to run here. */

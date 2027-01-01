@@ -203,7 +203,7 @@ export function createUltronSession(params: CreateVoiceSessionParams): VoiceSess
   async function runToolLoop(initialMessages: UltronChatMessage[]): Promise<string> {
     let messages = initialMessages
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const result = await ultronChat(messages, voiceTools(sessionId, tools, "chat"), {
+      const result = await ultronChat(messages, voiceTools(sessionId, tools), {
         stream: true,
         signal: turnAbort?.signal,
         config: ultronConfig,
