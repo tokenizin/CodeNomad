@@ -10,7 +10,7 @@ import type { TaskStatus } from "../server/routes/nomadworks-bridge-model.js"
 import { ClaudeCodeSessions } from "./claude-code.js"
 import { readCursorProjects } from "./cursor.js"
 import { sameTask } from "./evidence.js"
-import { EditedFiles, localSessions, openCodeSessions } from "./engine-sessions.js"
+import { SessionWork, localSessions, openCodeSessions } from "./engine-sessions.js"
 import { readGitWork, worktreeFinder, type GitFacts } from "./git-work.js"
 import { buildModels, readOllama } from "./models.js"
 import type { GoalCheck, WorkItem, WorkMapPayload, WorkSource } from "./types.js"
@@ -39,7 +39,7 @@ const ms = (value: unknown) => {
 
 export class ControlService {
   private readonly claudeCode: Pick<ClaudeCodeSessions, "read">
-  private readonly edited = new EditedFiles()
+  private readonly work = new SessionWork()
   private sessions = new Map<string, ToolSession>()
   private look?: { at: number; map: Promise<WorkMapPayload> }
 
@@ -71,15 +71,15 @@ export class ControlService {
     const { deps } = this
     const rows = new Map(deps.conversations().map((row) => [row.id, row]))
     const [opencode, codenomad, claude, cursor, tasks, loaded, evidence] = await Promise.all([
-      openCodeSessions(deps.opencode, this.edited, rows, now).catch(() => []),
-      localSessions(deps.codenomad, this.edited, rows, now).catch(() => []),
+      openCodeSessions(deps.opencode, this.work, rows, now).catch(() => []),
+      localSessions(deps.codenomad, this.work, rows, now).catch(() => []),
       this.claudeCode.read(now).catch(() => null),
       (deps.cursor ?? readCursorProjects)().catch(() => null),
       deps.tasks.list().catch(() => []),
       (deps.ollama ?? (() => readOllama(normalizeHost())))(),
       (deps.tasks.evidence?.() ?? Promise.resolve([])).catch(() => []),
     ])
-    this.edited.tidy()
+    this.work.tidy()
 
     const sessions: ToolSession[] = [...opencode, ...codenomad, ...(claude ?? [])]
     this.sessions = new Map(sessions.map((session) => [session.id, session]))

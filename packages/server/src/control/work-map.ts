@@ -1,6 +1,7 @@
 /** Puts tasks, sessions and branches on one map: how far each is, what is in its way, and where two change the same files. */
 import path from "path"
 import type { WorkFlag, WorkItem, WorkOverlap, WorkStage, WorkTool } from "./types.js"
+import { recentStrokes } from "./strokes.js"
 import type { GitFacts } from "./git-work.js"
 
 const MINUTE = 60_000
@@ -9,10 +10,10 @@ const HOUR = 60 * MINUTE
 export const SLOW_MS = 10 * MINUTE
 /** Begun, and left alone for this long. */
 export const STALE_MS = 48 * HOUR
-/** Two sessions in one folder only get in each other's way when both are recent. */
 /** Finished tasks of one size needed before they say how long one takes. */
 const MIN_HISTORY = 3
 const DAY = 24 * HOUR
+/** Two sessions in one folder only get in each other's way when both are recent. */
 const SAME_FOLDER_MS = 24 * HOUR
 /** Finished work leaves the map after this. */
 const DONE_MS = 7 * 24 * HOUR
@@ -32,6 +33,8 @@ export interface ToolSession {
   failed?: boolean
   /** Files it changed: absolute, or relative to `folder`. */
   edited: string[]
+  /** When it used its tools. Missing when the tool does not say. */
+  strokes?: number[]
   createdAt?: number
   updatedAt?: number
   conversationId?: string
@@ -217,6 +220,7 @@ export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: 
         waitingFor: [],
         ...(taskId ? { taskId } : {}),
         openFiles: open.length,
+        ...(session.strokes ? { strokes: recentStrokes(session.strokes, now) } : {}),
         createdAt: isoOf(session.createdAt),
         updatedAt: isoOf(session.updatedAt),
         ...(session.conversationId ? { conversationId: session.conversationId } : {}),
@@ -267,6 +271,7 @@ export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: 
     const unproven = stage === "done" && !task.hasEvidence && Boolean(task.complexity) && task.complexity !== "tiny" && now - updated < DONE_MS
     const late = days !== undefined && stage !== "done" && stage !== "idea" && stage !== "planned" && now - (task.createdAt ?? now) > Math.max(DAY, 2 * days * DAY)
     const model = on.find((worker) => worker.item.running && worker.item.model)?.item.model
+    const strokes = on.flatMap((worker) => (worker.item.strokes ? [worker.item.strokes] : []))
     drafts.push({
       updated,
       open: [],
@@ -289,6 +294,8 @@ export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: 
         dependsOn: parseDependsOn(task.dependsOn).flatMap((dependency) => taskItemId.get(dependency) ?? []),
         waitingFor: [],
         openFiles: 0,
+        // A task moves as those who work on it do.
+        ...(strokes.length > 0 ? { strokes: recentStrokes(strokes.flat(), now) } : {}),
         createdAt: isoOf(task.createdAt),
         updatedAt: isoOf(updated),
         conversationId: id,

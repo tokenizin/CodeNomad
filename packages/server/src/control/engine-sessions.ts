@@ -17,19 +17,27 @@ interface OpenCodeSession {
   time?: { created?: number; updated?: number }
 }
 
+/** What its tool calls say of a session. */
+interface Work {
+  files: string[]
+  /** When it used a tool. */
+  strokes: number[]
+}
+const NONE: Work = { files: [], strokes: [] }
+
 /** Keeps what was read of a session until it changes. */
-export class EditedFiles {
-  private known = new Map<string, { updated: number; files: string[] }>()
+export class SessionWork {
+  private known = new Map<string, Work & { updated: number }>()
   private used = new Set<string>()
 
-  async of(id: string, updated: number, read: () => Promise<string[] | null> | string[]): Promise<string[]> {
+  async of(id: string, updated: number, read: () => Promise<Work | null> | Work): Promise<Work> {
     this.used.add(id)
     const before = this.known.get(id)
-    if (before?.updated === updated) return before.files
-    const files = await read()
-    if (!files) return before?.files ?? []
-    this.known.set(id, { updated, files })
-    return files
+    if (before?.updated === updated) return before
+    const work = await read()
+    if (!work) return before ?? NONE
+    this.known.set(id, { ...work, updated })
+    return work
   }
 
   /** Forgets what was not asked for since the last time. */
@@ -40,14 +48,14 @@ export class EditedFiles {
 }
 
 type Rows = ReadonlyMap<string, ChannelConversation>
-const live = (rows: Rows, id: string) => {
+const stateOf = (rows: Rows, id: string) => {
   const status = rows.get(id)?.status
   return { running: status === "running" || status === "waiting", needsYou: status === "waiting", failed: status === "failed" }
 }
 const recent = <T,>(rows: T[], updated: (row: T) => number, now: number) =>
   rows.filter((row) => now - updated(row) < MAX_AGE_MS).sort((a, b) => updated(b) - updated(a)).slice(0, MAX_SESSIONS)
 
-export async function openCodeSessions(deps: OpenCodeCollectorDeps, edited: EditedFiles, rows: Rows, now: number): Promise<ToolSession[]> {
+export async function openCodeSessions(deps: OpenCodeCollectorDeps, work: SessionWork, rows: Rows, now: number): Promise<ToolSession[]> {
   const ready = deps.listWorkspaces().filter((workspace) => workspace.status === "ready")
   const lists = await Promise.all(
     ready.map(async (workspace) => {
@@ -56,14 +64,18 @@ export async function openCodeSessions(deps: OpenCodeCollectorDeps, edited: Edit
       return Promise.all(
         recent(Array.isArray(all) ? all.filter((session) => session?.id) : [], updated, now).map(async (session): Promise<ToolSession | null> => {
           const id = `opencode:${workspace.id}:${session.id}`
-          const files = await edited.of(id, updated(session), async () => {
-            type Message = { parts?: Array<{ type?: string; tool?: string; state?: { status?: string; input?: Record<string, unknown> } }> }
+          const { files, strokes } = await work.of(id, updated(session), async () => {
+            type Message = { parts?: Array<{ type?: string; tool?: string; state?: { status?: string; input?: Record<string, unknown>; time?: { start?: number } } }> }
             const messages = await instanceJson<Message[]>(deps, workspace.id, `/session/${encodeURIComponent(session.id)}/message?limit=300`)
             if (!Array.isArray(messages)) return null
-            const done = messages.flatMap((message) => message.parts ?? []).filter((part) => part.type === "tool" && part.state?.status === "completed")
-            return [...new Set(done.flatMap((part) => editedByTool(part.tool, part.state?.input)))]
+            const calls = messages.flatMap((message) => message.parts ?? []).filter((part) => part.type === "tool")
+            const done = calls.filter((part) => part.state?.status === "completed")
+            return {
+              files: [...new Set(done.flatMap((part) => editedByTool(part.tool, part.state?.input)))],
+              strokes: calls.flatMap((part) => part.state?.time?.start ?? []),
+            }
           })
-          const state = live(rows, id)
+          const state = stateOf(rows, id)
           // A sub-agent that is through and changed nothing was a look around for its parent.
           if (session.parentID && !state.running && files.length === 0) return null
           return {
@@ -74,6 +86,7 @@ export async function openCodeSessions(deps: OpenCodeCollectorDeps, edited: Edit
             model: session.model?.id,
             ...state,
             edited: files,
+            strokes,
             createdAt: session.time?.created,
             updatedAt: updated(session),
             ...(rows.has(id) ? { conversationId: id } : {}),
@@ -93,25 +106,32 @@ export async function openCodeSessions(deps: OpenCodeCollectorDeps, edited: Edit
   })
 }
 
-export async function localSessions(deps: CodeNomadCollectorDeps, edited: EditedFiles, rows: Rows, now: number): Promise<ToolSession[]> {
+export async function localSessions(deps: CodeNomadCollectorDeps, work: SessionWork, rows: Rows, now: number): Promise<ToolSession[]> {
   // Of the sub-agents only those that broke off: nobody else tells that their part of the work was left.
   const all = deps.store.listSessions(undefined, { includeTasks: true }).filter((session) => session.kind !== "task" || session.taskStatus === "failed")
   const sessions = recent(all, (session) => session.updatedAt, now)
   return Promise.all(
     sessions.map(async (session): Promise<ToolSession> => {
       const id = `codenomad:${session.id}`
-      const filesIn = (messages: ReturnType<typeof deps.store.readHistory>) =>
-        messages.flatMap((message) => message.parts ?? []).flatMap((part) => (part.type === "tool" && part.status !== "error" ? editedByTool(part.tool, part.input) : []))
-      const saved = await edited.of(id, session.updatedAt, () => filesIn(deps.store.readHistory(session.id)))
+      const workIn = (messages: ReturnType<typeof deps.store.readHistory>): Work => {
+        const calls = messages.flatMap((message) => message.parts ?? []).flatMap((part) => (part.type === "tool" ? [part] : []))
+        return {
+          files: calls.flatMap((part) => (part.status === "error" ? [] : editedByTool(part.tool, part.input))),
+          strokes: calls.flatMap((part) => part.startedAt ?? []),
+        }
+      }
+      const saved = await work.of(id, session.updatedAt, () => workIn(deps.store.readHistory(session.id)))
+      const live = workIn(deps.runs?.live(session.id) ?? [])
       return {
         id,
         tool: "codenomad",
         title: session.title?.trim() || session.id,
         folder: session.folder,
         model: session.model?.modelId,
-        ...live(rows, id),
+        ...stateOf(rows, id),
         ...(session.kind === "task" ? { failed: true } : {}),
-        edited: [...new Set([...saved, ...filesIn(deps.runs?.live(session.id) ?? [])])],
+        edited: [...new Set([...saved.files, ...live.files])],
+        strokes: [...saved.strokes, ...live.strokes],
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
         ...(rows.has(id) ? { conversationId: id } : {}),

@@ -138,3 +138,14 @@ it("counts a model's sessions once, with its queue and memory", () => {
     { model: "llama", running: 0, total: 0, loadedBytes: 9 },
   ])
 })
+
+it("a task moves as those who work on it do; who does not tell its times has none", () => {
+  const { get } = map(
+    [[session("a", { title: T("001"), strokes: [now - 70_000, now - 9000, now - 9000] })], [session("b", { title: T("001"), strokes: [now - 20_000] })], [session("c", { title: T("002") })]],
+    [{ taskId: T("001"), status: "in_progress", updatedAt: now }, { taskId: T("002"), status: "in_progress", updatedAt: now }],
+  )
+  expect(get("a")!.strokes).toEqual([now - 9000])
+  expect(get(`nomadworks:${T("001")}`)!.strokes).toEqual([now - 20_000, now - 9000])
+  expect(get("c")).not.toHaveProperty("strokes")
+  expect(get(`nomadworks:${T("002")}`)).not.toHaveProperty("strokes")
+})

@@ -7,6 +7,7 @@ import os from "os"
 import path from "path"
 import readline from "readline"
 import { createReadStream } from "fs"
+import { recentStrokes } from "./strokes.js"
 import type { ToolSession } from "./work-map.js"
 
 const MAX_AGE_MS = 7 * 24 * 3_600_000
@@ -25,6 +26,8 @@ interface Known {
   startedAt?: number
   updatedAt?: number
   edited: Set<string>
+  /** When it used a tool. A set: the last line may be read twice. */
+  strokes: Set<number>
 }
 
 const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined)
@@ -58,6 +61,7 @@ export function readLine(known: Known, line: string): void {
   const model = text(row.message?.model)
   if (model && !model.startsWith("<")) known.model = model
   for (const part of Array.isArray(content) ? content : []) {
+    if (part?.type === "tool_use" && Number.isFinite(at)) known.strokes.add(at)
     const file = part?.type === "tool_use" && EDITS.has(part.name) ? text(part.input?.file_path ?? part.input?.notebook_path) : undefined
     if (file) known.edited.add(file)
   }
@@ -95,6 +99,7 @@ export class ClaudeCodeSessions {
       const known = await this.follow(file, stat!.size).catch(() => null)
       if (!known?.cwd) continue
       const id = path.basename(file, ".jsonl")
+      known.strokes = new Set(recentStrokes(known.strokes, now))
       sessions.push({
         id: `claude-code:${id}`,
         tool: "claude-code",
@@ -104,6 +109,7 @@ export class ClaudeCodeSessions {
         model: known.model,
         running: now - stat!.mtimeMs < RUNNING_MS,
         edited: [...known.edited],
+        strokes: [...known.strokes],
         goal: known.prompt,
         createdAt: known.startedAt,
         updatedAt: known.updatedAt,
@@ -115,7 +121,7 @@ export class ClaudeCodeSessions {
   /** Transcripts only grow, so each look reads what was added since the last one, up to the last whole line. */
   private async follow(file: string, size: number): Promise<Known> {
     let known = this.known.get(file)
-    if (!known || size < known.offset) known = { offset: 0, edited: new Set() }
+    if (!known || size < known.offset) known = { offset: 0, edited: new Set(), strokes: new Set() }
     this.known.set(file, known)
     if (size <= known.offset) return known
     const lines = readline.createInterface({ input: createReadStream(file, { start: known.offset, end: size - 1 }), crlfDelay: Infinity })

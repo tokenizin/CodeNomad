@@ -69,6 +69,10 @@ describe("Claude Code", () => {
     const [first] = (await reader.read())!
     expect(first).toMatchObject({ id: "claude-code:s1", title: "Fix the login é", folder: "/app", branch: "main", model: "m1", running: true, edited: ["/app/a.ts"], createdAt: Date.parse("2026-12-31T10:00:00Z") })
 
+    // When it used a tool, once each, and only while that is news.
+    expect((await reader.read(Date.parse("2026-12-31T10:01:30Z")))![0]!.strokes).toEqual([Date.parse("2026-12-31T10:01:00Z")])
+    expect((await reader.read(Date.parse("2026-12-31T10:05:00Z")))![0]!.strokes).toEqual([])
+
     const added = line(tool("/app/b.ts"))
     await fsp.appendFile(file, added.slice(0, 40))
     expect((await reader.read())![0]!.edited).toEqual(["/app/a.ts"])
@@ -101,7 +105,7 @@ it("puts every source on one map, and shares one look", async () => {
   await fsp.writeFile(path.join(root, "by-hand.ts"), "2")
   let looks = 0
   const now = Date.now()
-  const messages = [{ parts: [{ type: "tool", tool: "edit", state: { status: "completed", input: { filePath: `${root}/a.ts` } } }] }]
+  const messages = [{ parts: [{ type: "tool", tool: "edit", state: { status: "completed", input: { filePath: `${root}/a.ts` }, time: { start: now - 5000 } } }] }]
   const control = new ControlService({
     conversations: () => [{ id: "opencode:w:o1", source: "opencode", channel: "w", peerId: "o1", title: "", status: "waiting" } as never],
     opencode: {
@@ -129,6 +133,9 @@ it("puts every source on one map, and shares one look", async () => {
     ["nomadworks:TASK-2026-12-05-001", "nomadworks", "shared", []],
     ["opencode:w:o1", "opencode", "shared", ["needsYou", "overlap"]],
   ])
+  // OpenCode says when it used its tools; the others here do not, and that is not the same as never.
+  expect(map.items.find((item) => item.id === "opencode:w:o1")?.strokes).toEqual([now - 5000])
+  expect(map.items.find((item) => item.id === "claude-code:c")).not.toHaveProperty("strokes")
   expect(map.overlaps).toEqual([{ a: "opencode:w:o1", b: "claude-code:c", kind: "overwrite", files: ["a.ts"], count: 1 }])
   expect(map.models).toEqual([{ model: "m1", running: 1, total: 1 }])
   expect(map.sources.find((source) => source.tool === "perplexity")?.state).toBe("unsupported")

@@ -1,0 +1,94 @@
+/* Mistro Control's orchestra. A concert hall is dark in every theme, so the names over it bring their own colours. */
+.control-orchestra {
+  --hall: #080405;
+  --hall-text: #f1e4cf;
+  --hall-muted: #b9a78d;
+
+  position: relative;
+  flex: 1;
+  min-height: 26rem;
+  overflow: hidden;
+  background: var(--hall);
+}
+
+.control-orchestra-bar .monitor-views {
+  margin-inline-start: 0;
+}
+
+.control-orchestra canvas {
+  position: absolute;
+  inset: 0;
+}
+
+.control-line-name,
+.control-section-name,
+.control-absent-name {
+  position: absolute;
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+/* Under its line: notes stand on it. */
+.control-line-name {
+  transform: translate(0, 0.25rem);
+  text-shadow: 0 0 4px var(--hall), 0 0 4px var(--hall);
+  color: var(--hall-muted);
+  pointer-events: none;
+}
+
+.control-section-name {
+  transform: translate(-50%, -50%);
+  overflow: hidden;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--hall-muted) 40%, transparent);
+  background: color-mix(in srgb, var(--hall) 78%, transparent);
+  color: var(--hall-text);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.control-section-name:hover {
+  border-color: var(--hall-text);
+}
+
+.control-section-name:focus-visible {
+  outline: 2px solid var(--sw-gold, #d4af37);
+  outline-offset: 2px;
+}
+
+.control-absent-name {
+  transform: translate(-50%, 0);
+  max-width: 7rem;
+  color: var(--hall-muted);
+  text-align: center;
+  white-space: normal;
+  pointer-events: none;
+}
+
+.control-legend {
+  font-size: var(--font-size-xs);
+}
+
+.control-legend summary {
+  color: var(--sw-text-muted);
+  cursor: pointer;
+}
+
+.control-legend dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: 0.5rem 1rem;
+  padding: 0.5rem 0;
+}
+
+.control-legend dt {
+  color: var(--sw-text);
+  font-weight: 600;
+}
+
+@media (max-width: 960px) {
+  .control-orchestra {
+    flex: none;
+    height: 60vh;
+  }
+}

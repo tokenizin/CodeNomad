@@ -59,6 +59,8 @@ export interface WorkItem {
   taskId?: string
   /** How many files it changed that are not in the main branch yet. */
   openFiles: number
+  /** When it used its tools in the last minute, by the server's clock. Missing when its source does not say: then nobody may pretend to know. */
+  strokes?: number[]
   /** Days that finished tasks of this size took, in the middle. Only when enough of them say. */
   typicalDays?: number
   goal?: GoalCheck
