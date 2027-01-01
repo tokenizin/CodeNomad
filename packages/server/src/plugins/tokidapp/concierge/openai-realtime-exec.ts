@@ -10,6 +10,7 @@ import { checkTaskStatus, createLinearChain, createTask, delegateToAgent, findRe
 import { formatParseSummary, parseInput, resolveActions } from "./commands-router"
 import { getTokidappSocket, getUserIdFromSessionId, tokidappSessionId } from "../../../server/ws-socket-registry"
 import { voiceToolRefusal } from "./voice-tool-guard"
+import { runVoiceTool } from "../../../control/voice"
 import { relayTaskEvent } from "./openai-realtime-relay"
 
 /** Shared by OpenAI Realtime and Ornith engines — keep signatures identical. */
@@ -29,6 +30,8 @@ export async function executeTool(
     return refusal
   }
   try {
+    const mistro = await runVoiceTool(config.sessionId, name, argsStr)
+    if (mistro !== null) return mistro
     switch (name) {
       case "investigate_codebase": {
         const { query } = JSON.parse(argsStr)

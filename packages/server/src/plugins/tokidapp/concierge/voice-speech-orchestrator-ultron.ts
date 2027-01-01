@@ -21,6 +21,7 @@ import {
 } from "./ultron-client"
 import { createTo24kResampler, int16ToPcm16Bytes } from "./pcm-resample"
 import { tools } from "./deepgram-realtime-tools"
+import { voiceTools } from "../../../control/voice"
 import { executeTool, TOOL_TIMEOUT_MS } from "./deepgram-realtime-exec"
 import { DEFAULT_VOICE, STARGUARD_BASE, WORKSPACE_ROOT } from "./deepgram-realtime-config"
 import { destructiveVoiceRefusal, isDestructiveVoiceTool } from "./voice-tool-guard"
@@ -202,7 +203,7 @@ export function createUltronSession(params: CreateVoiceSessionParams): VoiceSess
   async function runToolLoop(initialMessages: UltronChatMessage[]): Promise<string> {
     let messages = initialMessages
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const result = await ultronChat(messages, tools, {
+      const result = await ultronChat(messages, voiceTools(sessionId, tools, "chat"), {
         stream: true,
         signal: turnAbort?.signal,
         config: ultronConfig,

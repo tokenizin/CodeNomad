@@ -49,6 +49,8 @@ export interface MonitorAlert {
   code: string
   title: string
   message: string
+  /** Name of the thing it is about, for a page that words the alert itself. */
+  subject?: string
   /** When the problem was first seen. */
   at: number
   source?: ChannelSource

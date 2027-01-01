@@ -14,6 +14,7 @@ import type { StarGuardJwtHandler } from "../../auth/starguard-jwt"
 import type { AuthManager } from "../../auth/manager"
 import { authenticateVoiceUpgrade } from "./voice-socket-auth"
 import { setOwnerSession } from "../ws-socket-registry"
+import { recordSpeech, setMistroSession } from "../../control/voice"
 import { handleWorkspaceMessage } from "./socket-workspace-messages"
 import type { SocketContext } from "./socket-workspace-messages"
 
@@ -24,14 +25,14 @@ export function attachVoiceSocket(ws: WebSocket, userId: string) {
   // authenticateVoiceUpgrade lets nobody else in
   const isOwner = true
   setOwnerSession(sessionId, isOwner)
-  const socketRef: VoiceRealtimeSocket = {
+  const socketRef: VoiceRealtimeSocket = recordSpeech(sessionId, {
     send: (msg: string) => {
       if (ws.readyState === WebSocket.OPEN) ws.send(msg)
     },
     close: (code?: number, reason?: string) => {
       ws.close(code, reason)
     },
-  }
+  })
 
   voiceSockets.set(sessionId, socketRef)
   const ctx: SocketContext = {
@@ -59,6 +60,7 @@ export function attachVoiceSocket(ws: WebSocket, userId: string) {
     teardownAllVoiceEngines(sessionId, "socket-close")
     clearEngineAttempts(sessionId)
     clearActiveVoiceEngine(sessionId)
+    setMistroSession(sessionId, false)
     // Clear injection debounce timers and pending payloads for this session
     const timer = injectionDebounceTimers.get(sessionId)
     if (timer) {
@@ -90,7 +92,11 @@ export function attachVoiceSocket(ws: WebSocket, userId: string) {
       }
 
       if (msg.type === "voice_start") {
-        const engine = parseVoiceEngine(msg.engine)
+        const mistro = msg.role === "mistro"
+        if (setMistroSession(sessionId, mistro)) teardownAllVoiceEngines(sessionId, "replace")
+        const requested = parseVoiceEngine(msg.engine)
+        // These two bring a persona and tools of their own.
+        const engine = mistro && (requested === "ornith" || requested === "nomadworks-pma") ? "ultron" : requested
         console.log("[voice-ws] voice_start received, engine:", engine, "REALTIME_ENABLED:", REALTIME_ENABLED)
         setActiveVoiceEngine(sessionId, engine)
         // A fresh voice_start restarts the descent from the requested tier.

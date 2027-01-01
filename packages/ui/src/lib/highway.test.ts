@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, it as test } from "node:test"
 import type { WorkItem } from "@codenomad/api-types"
-import { MAX_ROADS, STAGE_COLUMNS, STAGE_ROWS, attention, highwayBuilder, matches, workState } from "./highway.ts"
+import { newControlAlerts, MAX_ROADS, STAGE_COLUMNS, STAGE_ROWS, attention, highwayBuilder, matches, workState } from "./highway.ts"
 
 const item = (id: string, over: Partial<WorkItem> = {}): WorkItem => ({
   id, tool: "opencode", title: id, project: "app", stage: "building", running: false, flags: [], dependsOn: [], waitingFor: [], openFiles: 0, ...over,
@@ -47,5 +47,15 @@ describe("highway", () => {
     const row = item("a", { model: "m1", flags: ["waitingOn"] })
     assert.ok(matches(row, null) && matches(row, { model: "m1" }) && matches(row, { flag: "waitingOn" }) && matches(row, { state: "quiet" }))
     assert.ok(!matches(row, { model: "m2" }) && !matches(row, { stage: "done" }))
+  })
+})
+
+describe("newControlAlerts", () => {
+  const alert = (id: string) => ({ id })
+
+  test("tells only of Mistro Control's alerts that were not there before, and of none when the app opens", () => {
+    const alerts = [alert("control:stale:a"), alert("control:late:b"), alert("wa-down")]
+    assert.deepEqual(newControlAlerts(alerts, null), [])
+    assert.deepEqual(newControlAlerts(alerts, new Set(["control:stale:a"])).map((entry) => entry.id), ["control:late:b"])
   })
 })

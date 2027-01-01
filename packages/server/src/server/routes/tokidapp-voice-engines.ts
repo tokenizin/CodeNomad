@@ -11,7 +11,11 @@ import { defaultLocalTtsVoice } from "../../plugins/tokidapp/concierge/voxcpm-tt
 import { execSync } from "child_process"
 import { getDigest as getWarmDigest } from "../../plugins/tokidapp/concierge/knowledge-cache"
 import { normalizeRealtimeVoice } from "../../plugins/tokidapp/concierge/realtime-voices"
+import { mistroInstructions } from "../../control/voice"
 import { removeOrnithSession } from "../../plugins/tokidapp/concierge/ornith-realtime"
+
+/** What a session has to know: Mistro's own, or the usual. */
+const voiceInstructions = async (sessionId: string, userId?: string) => (await mistroInstructions(sessionId)) ?? buildVoiceEnrichedInstructions(userId)
 
 /** Build digest + session/workspace + Obsidian vault + WikiLint health for voice prompts. */
 async function buildVoiceEnrichedInstructions(userId?: string): Promise<string> {
@@ -246,7 +250,7 @@ export async function startUltronVoiceSession(
     endOrchestratorVoiceSession(sessionId)
 
     const userId = sessionId.startsWith("voice_") ? sessionId.slice(6) : sessionId
-    const enrichedInstructions = await buildVoiceEnrichedInstructions(userId)
+    const enrichedInstructions = await voiceInstructions(sessionId, userId)
     const voice = typeof requestedVoice === "string" && requestedVoice !== "ultron" ? requestedVoice : undefined
 
     const session = await createAndRegisterVoiceSession({
@@ -365,7 +369,7 @@ export async function startLocalVoiceSession(
       locale: opts?.locale || "en",
       interpret: Boolean(opts?.interpret),
       userId: sessionId.startsWith("voice_") ? sessionId.slice(6) : sessionId,
-      enrichedInstructions: undefined,
+      enrichedInstructions: (await mistroInstructions(sessionId)) ?? undefined,
       chatSessionId,
       sendToClient: (msg: string) => socketRef.send(msg),
     })
@@ -626,7 +630,7 @@ export async function startVoiceRealtimeSession(
   if (!getRealtimeSession(sessionId)) {
     console.log("[voice-ws] no existing session, creating new OpenAI Realtime session")
 
-    const baseInstructions = await buildVoiceEnrichedInstructions(userId)
+    const baseInstructions = await voiceInstructions(sessionId, userId)
 
     // Inject agent persona instructions if an agent is selected
     const personaInstructions = buildAgentPersonaInstructions(agentId)
@@ -711,7 +715,7 @@ export async function startDeepgramVoiceSession(
   // Extract userId from sessionId (format: "voice_${userId}")
   const userId = sessionId.startsWith("voice_") ? sessionId.slice(6) : undefined
 
-  const enrichedInstructions = await buildVoiceEnrichedInstructions(userId)
+  const enrichedInstructions = await voiceInstructions(sessionId, userId)
 
   // Create Deepgram session
   await createDeepgramSession({

@@ -2,6 +2,9 @@ import { Show, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { useI18n } from "../../lib/i18n"
 import { attention, highwayBuilder, matches, type WorkFilter } from "../../lib/highway"
 import { watchWorkMap, workMap, workMapFailed } from "../../stores/control"
+import { loadMistro } from "../../stores/mistro"
+import { serverEvents } from "../../lib/server-events"
+import { ControlAssistant } from "./control-assistant"
 import { ControlBoard } from "./control-board"
 import { ControlDetail } from "./control-detail"
 import { ControlFilters } from "./control-filters"
@@ -9,6 +12,7 @@ import { ControlHighway } from "./control-highway"
 import { AttentionList, ModelList, SourceList } from "./control-lists"
 import "../../styles/panels/control.css"
 import "../../styles/panels/control-board.css"
+import "../../styles/panels/control-assistant.css"
 
 /** Mistro Control: all work going on, on one road from idea to done, with what is in its way. */
 export function ControlPane(props: { onOpenConversation: (id: string) => void }) {
@@ -17,7 +21,11 @@ export function ControlPane(props: { onOpenConversation: (id: string) => void })
   const [failed, setFailed] = createSignal(false)
   const [filter, setFilter] = createSignal<WorkFilter | null>(null)
   const [selectedId, setSelectedId] = createSignal<string>()
-  onMount(() => onCleanup(watchWorkMap()))
+  onMount(() => {
+    onCleanup(watchWorkMap())
+    onCleanup(serverEvents.on("control.changed", () => void loadMistro()))
+    void loadMistro()
+  })
   // On the page, not the pane: a click on the canvas leaves the focus nowhere.
   const onKey = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || !selectedId()) return
@@ -78,6 +86,7 @@ export function ControlPane(props: { onOpenConversation: (id: string) => void })
                 <ControlDetail item={item()} overlaps={map().overlaps} find={(id) => byId().get(id)} onSelect={setSelectedId} onClose={() => setSelectedId(undefined)} onOpenConversation={props.onOpenConversation} />
               )}
             </Show>
+            <ControlAssistant />
             <AttentionList items={attention(items())} selected={selectedId()} onSelect={select} />
             <ModelList models={map().models} filter={filter()} onFilter={setFilter} />
             <SourceList sources={map().sources} />

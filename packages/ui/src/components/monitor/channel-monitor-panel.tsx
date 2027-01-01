@@ -6,6 +6,7 @@ import { MONITOR_SOURCES } from "../../lib/monitor-overview"
 import { formatMonitorTime, sourceKey } from "./monitor-labels"
 import { MonitorOverviewPane, type OverviewPlace } from "./monitor-overview"
 import { ControlPane } from "../control/control-pane"
+import "../../stores/control-alerts"
 import { MonitorTranscript } from "./monitor-transcript"
 import {
   loadThread,

@@ -4,6 +4,7 @@ import type { WorkFlag, WorkItem, WorkOverlap } from "@codenomad/api-types"
 import { workState } from "../../lib/highway"
 import { useI18n } from "../../lib/i18n"
 import { formatMonitorTime } from "../monitor/monitor-labels"
+import { ControlGoal } from "./control-goal"
 import { stageKey, stateKey, toolKey } from "./control-labels"
 
 /** One piece of work: where it stands, why it is marked, and what it is tied to. */
@@ -28,6 +29,7 @@ export function ControlDetail(props: {
       [t("control.detail.model"), props.item.model],
       [t("control.detail.progress"), props.item.progress === undefined ? undefined : `${props.item.progress}%`],
       [t("control.detail.files"), props.item.openFiles || undefined],
+      [t("control.detail.usual"), props.item.typicalDays === undefined ? undefined : t("control.detail.days", { days: props.item.typicalDays })],
       [t("control.detail.begun"), formatMonitorTime(props.item.createdAt)],
       [t("control.detail.updated"), formatMonitorTime(props.item.updatedAt)],
     ].filter(([, value]) => value) as Array<[string, string | number]>
@@ -71,8 +73,9 @@ export function ControlDetail(props: {
       <dl class="control-facts">
         <For each={facts()}>{([name, value]) => <><dt>{name}</dt><dd>{value}</dd></>}</For>
       </dl>
+      <ControlGoal item={props.item} />
       <Show when={props.item.conversationId}>
-        {(id) => <button type="button" class="btn-secondary text-xs monitor-touch" onClick={() => props.onOpenConversation(id())}>{t("control.detail.open")}</button>}
+        {(id) => <button type="button" class="button-secondary text-xs monitor-touch" onClick={() => props.onOpenConversation(id())}>{t("control.detail.open")}</button>}
       </Show>
     </section>
   )

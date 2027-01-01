@@ -12,6 +12,7 @@ import { markSessionActivity, startHeartbeat, stopHeartbeat } from "./openai-rea
 import { meterVoiceTurn, openAiUsage } from "../../../lib/ai-usage"
 import { openVoiceAgentSession } from "./voice-session-start"
 import { tools } from "./openai-realtime-tools"
+import { voiceTools } from "../../../control/voice"
 
 export { classifyTaskEvent, relayTaskEvent, relayToVoice } from "./openai-realtime-relay"
 export type { RelayUrgency } from "./openai-realtime-relay"
@@ -152,7 +153,7 @@ export function createRealtimeSession(
 
     // Await MCP tool discovery before sending session.update
     const mcpToolDefs = await mcpToolsPromise
-    const allTools = mcpToolDefs.length > 0 ? [...(tools as unknown[]), ...mcpToolDefs] : tools
+    const allTools = voiceTools(sessionId, mcpToolDefs.length > 0 ? [...(tools as unknown[]), ...mcpToolDefs] : tools, "realtime")
     if (mcpToolDefs.length > 0) {
       console.log(`[openai-realtime] Loaded ${mcpToolDefs.length} MCP tools for session:`, sessionId)
     }

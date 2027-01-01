@@ -20,6 +20,23 @@ export type WorkFlag =
   | "slow"
   /** Begun, not finished, and nobody is on it. */
   | "stale"
+  /** Taking more than twice as long as finished tasks of its size did. */
+  | "late"
+  /** Marked done while files of it are not in the main branch. */
+  | "unmerged"
+  /** Marked done without the evidence that its size of task asks for. */
+  | "noEvidence"
+  /** Checked against its goal, and going somewhere else. See `goal`. */
+  | "drift"
+
+/** What the model made of the work, set against what was asked for. */
+export interface GoalCheck {
+  verdict: "onTrack" | "drifting" | "unclear"
+  reason: string
+  /** Asked for, and not found in the work. */
+  missing: string[]
+  at: string
+}
 
 export interface WorkItem {
   id: string
@@ -42,6 +59,9 @@ export interface WorkItem {
   taskId?: string
   /** How many files it changed that are not in the main branch yet. */
   openFiles: number
+  /** Days that finished tasks of this size took, in the middle. Only when enough of them say. */
+  typicalDays?: number
+  goal?: GoalCheck
   createdAt?: string
   updatedAt?: string
   /** The channel monitor's row for it, when there is one. */
@@ -85,4 +105,33 @@ export interface WorkMapPayload {
   sources: WorkSource[]
   /** Items left out because there were too many. */
   hidden: number
+}
+
+/** Task states Mistro may propose. */
+export type ProposedStatus = "queued" | "in_progress" | "blocked" | "review" | "completed" | "cancelled"
+
+export interface StatusProposal {
+  id: string
+  changes: Array<{ taskId: string; title: string; from: string; to: ProposedStatus }>
+  reason: string
+  at: string
+}
+
+export interface ProposalResult {
+  /** Why a change was not made, by task title. Empty when all were. */
+  failed: Array<{ title: string; reason: "changed" | "missing" | "error" }>
+}
+
+export interface MistroTurn {
+  id: string
+  role: "owner" | "mistro"
+  text: string
+  at: string
+}
+
+export interface MistroState {
+  turns: MistroTurn[]
+  proposals: StatusProposal[]
+  /** An answer is being worked out. */
+  busy: boolean
 }

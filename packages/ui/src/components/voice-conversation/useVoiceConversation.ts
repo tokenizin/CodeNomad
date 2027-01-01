@@ -149,6 +149,7 @@ export function useVoiceConversation(options: VoiceConversationOptions): VoiceCo
         },
         engine,
         voice,
+        options.role,
       )
       client = current
 

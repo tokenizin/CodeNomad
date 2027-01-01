@@ -52,7 +52,7 @@ export function readLine(known: Known, line: string): void {
   if (row.type === "user") {
     const said = typeof content === "string" ? content : Array.isArray(content) ? content.find((part) => part?.type === "text")?.text : undefined
     // Text in angle brackets is put there by the tool, not the person.
-    if (!known.prompt && !row.isMeta && !row.isSidechain && text(said) && !said.trimStart().startsWith("<")) known.prompt = said.trim().split("\n")[0].slice(0, 120)
+    if (!known.prompt && !row.isMeta && !row.isSidechain && text(said) && !said.trimStart().startsWith("<")) known.prompt = said.trim().slice(0, 1500)
     return
   }
   const model = text(row.message?.model)
@@ -98,12 +98,13 @@ export class ClaudeCodeSessions {
       sessions.push({
         id: `claude-code:${id}`,
         tool: "claude-code",
-        title: known.title ?? known.prompt ?? id,
+        title: known.title ?? known.prompt?.split("\n")[0]!.slice(0, 120) ?? id,
         folder: known.cwd,
         branch: known.branch,
         model: known.model,
         running: now - stat!.mtimeMs < RUNNING_MS,
         edited: [...known.edited],
+        goal: known.prompt,
         createdAt: known.startedAt,
         updatedAt: known.updatedAt,
       })

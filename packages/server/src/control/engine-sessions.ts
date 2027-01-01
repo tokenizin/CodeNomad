@@ -94,7 +94,9 @@ export async function openCodeSessions(deps: OpenCodeCollectorDeps, edited: Edit
 }
 
 export async function localSessions(deps: CodeNomadCollectorDeps, edited: EditedFiles, rows: Rows, now: number): Promise<ToolSession[]> {
-  const sessions = recent(deps.store.listSessions(undefined, { includeTasks: false }), (session) => session.updatedAt, now)
+  // Of the sub-agents only those that broke off: nobody else tells that their part of the work was left.
+  const all = deps.store.listSessions(undefined, { includeTasks: true }).filter((session) => session.kind !== "task" || session.taskStatus === "failed")
+  const sessions = recent(all, (session) => session.updatedAt, now)
   return Promise.all(
     sessions.map(async (session): Promise<ToolSession> => {
       const id = `codenomad:${session.id}`
@@ -108,10 +110,11 @@ export async function localSessions(deps: CodeNomadCollectorDeps, edited: Edited
         folder: session.folder,
         model: session.model?.modelId,
         ...live(rows, id),
+        ...(session.kind === "task" ? { failed: true } : {}),
         edited: [...new Set([...saved, ...filesIn(deps.runs?.live(session.id) ?? [])])],
         createdAt: session.createdAt,
         updatedAt: session.updatedAt,
-        conversationId: id,
+        ...(rows.has(id) ? { conversationId: id } : {}),
         taskHint: session.workflow?.taskPath,
       }
     }),

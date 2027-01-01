@@ -61,6 +61,8 @@ export class ChannelMonitorService {
       opencode?: OpenCodeCollectorDeps
       /** NomadWorks task lanes on disk. Defaults on. */
       nomadworks?: boolean
+      /** Alerts of other parts of the server, to show and send with the channels' own. */
+      moreAlerts?: () => MonitorAlert[]
       /** What local engine agents are waiting on a person for. Omitted → not in the inbox. */
       localAsks?: LocalAsks
     },
@@ -182,7 +184,7 @@ export class ChannelMonitorService {
         this.collectInternal(),
       ])
       const conversations = mergeConversations(ultron.conversations, wa.conversations, ...extras.map((r) => r.conversations))
-      const alerts = keepFirstSeen([...buildAlerts(ultron, wa), ...extras.flatMap((r) => r.alerts)], this.snapshot.alerts)
+      const alerts = keepFirstSeen([...buildAlerts(ultron, wa), ...extras.flatMap((r) => r.alerts), ...(this.deps.moreAlerts?.() ?? [])], this.snapshot.alerts)
 
       const next: MonitorSnapshot = {
         updatedAt: Date.now(),

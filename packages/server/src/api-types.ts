@@ -592,6 +592,7 @@ export type WorkspaceEventType =
   | "instance.eventStatus"
   | "monitor.updated"
   | "monitor.activity"
+  | "control.changed"
 
 export type MonitorChannelSource = "ultron" | "wa" | "codenomad" | "nomadworks" | "opencode"
 
@@ -626,6 +627,8 @@ export interface MonitorSnapshotPayload {
     code: string
     title: string
     message: string
+    /** Name of the thing it is about, for a page that words the alert itself. */
+    subject?: string
     at: number
     source?: MonitorChannelSource
   }>
@@ -689,6 +692,8 @@ export type WorkspaceEventPayload =
   | { type: "monitor.updated"; snapshot: MonitorSnapshotPayload }
   /** The thread of a conversation has something new. Says which one, never what. */
   | { type: "monitor.activity"; conversationId: string }
+  /** Mistro said or proposed something. Says that, never what. */
+  | { type: "control.changed" }
 
 export interface NetworkAddress {
   ip: string

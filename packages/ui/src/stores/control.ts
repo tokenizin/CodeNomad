@@ -12,7 +12,7 @@ const SETTLE_MS = 4000
 const [workMap, setWorkMap] = createSignal<WorkMapPayload | null>(null)
 const [workMapFailed, setWorkMapFailed] = createSignal(false)
 
-async function load() {
+async function loadWorkMap() {
   try {
     setWorkMap(await serverApi.fetchWorkMap())
     setWorkMapFailed(false)
@@ -28,14 +28,14 @@ function watchWorkMap(): () => void {
   const moved = () => {
     soon ??= setTimeout(() => {
       soon = undefined
-      if (!document.hidden) void load()
+      if (!document.hidden) void loadWorkMap()
     }, SETTLE_MS)
   }
-  const back = () => !document.hidden && void load()
+  const back = () => !document.hidden && void loadWorkMap()
   const offs = [serverEvents.on("monitor.updated", moved), serverEvents.on("monitor.activity", moved)]
   const timer = setInterval(back, EVERY_MS)
   document.addEventListener("visibilitychange", back)
-  void load()
+  void loadWorkMap()
   return () => {
     for (const off of offs) off()
     clearTimeout(soon)
@@ -44,4 +44,4 @@ function watchWorkMap(): () => void {
   }
 }
 
-export { watchWorkMap, workMap, workMapFailed }
+export { loadWorkMap, watchWorkMap, workMap, workMapFailed }

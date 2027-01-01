@@ -9,10 +9,11 @@ import { normalizeHost } from "../local-llm/service.js"
 import type { TaskStatus } from "../server/routes/nomadworks-bridge-model.js"
 import { ClaudeCodeSessions } from "./claude-code.js"
 import { readCursorProjects } from "./cursor.js"
+import { sameTask } from "./evidence.js"
 import { EditedFiles, localSessions, openCodeSessions } from "./engine-sessions.js"
 import { readGitWork, worktreeFinder, type GitFacts } from "./git-work.js"
 import { buildModels, readOllama } from "./models.js"
-import type { WorkItem, WorkMapPayload, WorkSource } from "./types.js"
+import type { GoalCheck, WorkItem, WorkMapPayload, WorkSource } from "./types.js"
 import { buildWorkMap, type TaskInput, type ToolSession } from "./work-map.js"
 
 /** Pages asking at the same time share one look; so do quick repeats. */
@@ -22,8 +23,10 @@ export interface ControlDeps {
   conversations: () => ChannelConversation[]
   opencode: OpenCodeCollectorDeps
   codenomad: CodeNomadCollectorDeps
-  tasks: { list: () => Promise<TaskStatus[]>; root: string; file: (taskId: string) => string | null }
+  tasks: { list: () => Promise<TaskStatus[]>; root: string; evidence?: () => Promise<string[]>; file: (taskId: string) => string | null }
   modelLoad: () => ModelLoad[]
+  /** What is known of a piece of work set against its goal. */
+  goalOf?: (item: WorkItem) => GoalCheck | undefined
   claudeCode?: Pick<ClaudeCodeSessions, "read">
   cursor?: typeof readCursorProjects
   ollama?: () => ReturnType<typeof readOllama>
@@ -37,6 +40,7 @@ const ms = (value: unknown) => {
 export class ControlService {
   private readonly claudeCode: Pick<ClaudeCodeSessions, "read">
   private readonly edited = new EditedFiles()
+  private sessions = new Map<string, ToolSession>()
   private look?: { at: number; map: Promise<WorkMapPayload> }
 
   constructor(private readonly deps: ControlDeps) {
@@ -53,20 +57,32 @@ export class ControlService {
     return look.map
   }
 
+  /** The next read looks again, for something just changed here. */
+  invalidate(): void {
+    this.look = undefined
+  }
+
+  /** What the last look found out about a session beyond the map. */
+  session(id: string): ToolSession | undefined {
+    return this.sessions.get(id)
+  }
+
   private async build(now: number): Promise<WorkMapPayload> {
     const { deps } = this
     const rows = new Map(deps.conversations().map((row) => [row.id, row]))
-    const [opencode, codenomad, claude, cursor, tasks, loaded] = await Promise.all([
+    const [opencode, codenomad, claude, cursor, tasks, loaded, evidence] = await Promise.all([
       openCodeSessions(deps.opencode, this.edited, rows, now).catch(() => []),
       localSessions(deps.codenomad, this.edited, rows, now).catch(() => []),
       this.claudeCode.read(now).catch(() => null),
       (deps.cursor ?? readCursorProjects)().catch(() => null),
       deps.tasks.list().catch(() => []),
       (deps.ollama ?? (() => readOllama(normalizeHost())))(),
+      (deps.tasks.evidence?.() ?? Promise.resolve([])).catch(() => []),
     ])
     this.edited.tidy()
 
     const sessions: ToolSession[] = [...opencode, ...codenomad, ...(claude ?? [])]
+    this.sessions = new Map(sessions.map((session) => [session.id, session]))
     const folders = [deps.tasks.root, ...deps.opencode.listWorkspaces().map((workspace) => workspace.path), ...sessions.map((session) => session.folder), ...(cursor?.keys() ?? [])]
     const git = await readGitWork(folders)
     const find = await worktreeFinder(git)
@@ -78,7 +94,11 @@ export class ControlService {
       }),
     )
 
-    const built = buildWorkMap({ now, sessions, tasks: tasks.map((task) => this.task(task)), tasksGit: await find(deps.tasks.root), tasksProject: path.basename(deps.tasks.root), git, gitOf })
+    const built = buildWorkMap({ now, sessions, tasks: tasks.map((task) => this.task(task, evidence)), tasksGit: await find(deps.tasks.root), tasksProject: path.basename(deps.tasks.root), git, gitOf })
+    for (const item of built.items) {
+      item.goal = deps.goalOf?.(item)
+      if (item.goal?.verdict === "drifting") item.flags.push("drift")
+    }
     await this.nameCursor(built.items, cursor, find)
     return {
       updatedAt: now,
@@ -88,7 +108,7 @@ export class ControlService {
     }
   }
 
-  private task(task: TaskStatus): TaskInput {
+  private task(task: TaskStatus, evidence: readonly string[]): TaskInput {
     // Many task files give only the day they were made. When the file last changed says more.
     const file = this.deps.tasks.file(task.taskId)
     const changed = file ? fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs : undefined
@@ -98,6 +118,9 @@ export class ControlService {
       status: task.status,
       dependsOn: task.depends_on ?? task.dependsOn,
       progress: task.progressPct,
+      complexity: task.complexity,
+      hasEvidence: Boolean(task.hasEvidence) || evidence.some((name) => sameTask(name, task.taskId)),
+      completedAt: ms(task.completedAt),
       createdAt: ms(task.createdAt) ?? ms(task.created),
       updatedAt: ms(task.updatedAt) ?? changed,
     }

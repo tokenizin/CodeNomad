@@ -8,6 +8,7 @@ import { formatParseSummary, parseInput, resolveActions } from "./commands-route
 import { getTokidappSocket, getUserIdFromSessionId, tokidappSessionId } from "../../../server/ws-socket-registry"
 import { sessions } from "./deepgram-realtime-state"
 import { voiceToolRefusal } from "./voice-tool-guard"
+import { runVoiceTool } from "../../../control/voice"
 
 export const TOOL_TIMEOUT_MS = 30_000
 
@@ -31,6 +32,8 @@ export async function executeTool(
     return refusal
   }
   try {
+    const mistro = await runVoiceTool(config.sessionId, name, argsStr)
+    if (mistro !== null) return mistro
     switch (name) {
       case "investigate_codebase": {
         const { query } = JSON.parse(argsStr)

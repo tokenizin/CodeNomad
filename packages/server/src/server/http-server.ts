@@ -65,8 +65,10 @@ import { registerWorktreeRoutes } from "./routes/worktrees.js"
 import { registerChannelMonitorRoutes } from "./routes/channel-monitor.js"
 import { ChannelMonitorService } from "../monitor/service.js"
 import { registerControlRoutes } from "./routes/control.js"
-import { ControlService } from "../control/service.js"
-import { REPO_ROOT, resolveTaskFile } from "./routes/nomadworks-bridge-model.js"
+import { listEvidence, readEvidence } from "../control/evidence.js"
+import { createControl } from "../control/index.js"
+import { setMistro } from "../control/voice.js"
+import { BLOCKED_DIR, DONE_DIR, EVIDENCES_ROOT, REPO_ROOT, TODO_DIR, resolveTaskFile } from "./routes/nomadworks-bridge-model.js"
 import { listTasks } from "./routes/nomadworks-bridge-watch.js"
 import { LocalEngineStore } from "../local-engine/store.js"
 import { activeRuns } from "./routes/local-engine-process.js"
@@ -306,15 +308,26 @@ export function createHttpServer(deps: HttpServerDeps) {
       onChange: (listener) => pendingAsks.onChange(listener),
     },
     opencode: openCodeInstances,
+    // Made below: it reads this monitor's conversations.
+    moreAlerts: () => control.watch.alerts(),
   })
-  channelMonitor.start()
-  const control = new ControlService({
+  const controlLogger = deps.logger.child({ component: "control" })
+  const control = createControl({
     conversations: () => channelMonitor.getSnapshot().conversations,
     opencode: openCodeInstances,
     codenomad: localRuns,
-    tasks: { list: listTasks, root: REPO_ROOT, file: (id) => resolveTaskFile(id)?.filePath ?? null },
+    tasks: { list: listTasks, root: REPO_ROOT, file: (id) => resolveTaskFile(id)?.filePath ?? null, evidence: () => listEvidence(EVIDENCES_ROOT) },
     modelLoad: () => modelThrottle.getLoad(),
+    folders: { todo: TODO_DIR, blocked: BLOCKED_DIR, done: DONE_DIR },
+    evidenceOf: (taskId) => readEvidence(EVIDENCES_ROOT, taskId),
+    loadThread: (conversation) => channelMonitor.loadThread(conversation),
+    onChange: () => deps.eventBus.publish({ type: "control.changed" }),
+    onError: (error) => controlLogger.warn({ error }, "Looking at the work failed"),
+    checkGoals: process.env.CONTROL_GOAL_CHECKS?.trim() === "true",
   })
+  setMistro(control.mistro)
+  channelMonitor.start()
+  if (process.env.CONTROL_WATCH?.trim() !== "false") control.watch.start()
 
   notifyRegistry.setBroadcast((envelope) => {
     // Broadcast to all connected tokidapp WS sockets

@@ -10,6 +10,7 @@ import { detectHandover, handleHandover } from "./deepgram-realtime-handover"
 import { meterVoiceTurn } from "../../../lib/ai-usage"
 import { sanitizeSpeechText } from "./speech-sanitize"
 import { tools } from "./deepgram-realtime-tools"
+import { voiceTools } from "../../../control/voice"
 
 const MAX_CONTEXT_MESSAGES = 30
 
@@ -93,7 +94,7 @@ export async function processUserMessage(
     const llmMessages = recentContext(session)
 
     // Call LLM with fallback
-    const llmResponse = await callLLMWithFallback(llmMessages, tools)
+    const llmResponse = await callLLMWithFallback(llmMessages, voiceTools(session.sessionId, tools, "chat"))
     session.llmCallCount++
     session.lastModelUsed = llmResponse.model
 
@@ -202,7 +203,7 @@ export async function processUserMessage(
       // After tool execution, call LLM again to generate final response
       const followUpMessages = recentContext(session)
 
-      const followUpResponse = await callLLMWithFallback(followUpMessages, tools)
+      const followUpResponse = await callLLMWithFallback(followUpMessages, voiceTools(session.sessionId, tools, "chat"))
       session.llmCallCount++
 
       // The post-tool synthesis is a second billable generation, not part of the first.

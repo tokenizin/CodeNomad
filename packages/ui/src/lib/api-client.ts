@@ -49,6 +49,9 @@ import type {
   MonitorStepPayload,
   MonitorThreadPayload,
   WorkMapPayload,
+  GoalCheck,
+  MistroState,
+  ProposalResult,
   WorkspaceExecResponse,
   WorkspaceFileResponse,
   WorkspaceFileSearchResponse,
@@ -885,6 +888,28 @@ export const serverApi = {
   /** Mistro Control: all work going on, in every tool. */
   fetchWorkMap(): Promise<WorkMapPayload> {
     return request("/api/control/map")
+  },
+
+  fetchMistro(): Promise<MistroState> {
+    return request("/api/control/mistro")
+  },
+
+  askMistro(text: string): Promise<MistroState> {
+    return request("/api/control/mistro", { method: "POST", body: JSON.stringify({ text }) })
+  },
+
+  forgetMistro(): Promise<MistroState> {
+    return request("/api/control/mistro", { method: "DELETE" })
+  },
+
+  /** Makes the change that was asked for, or drops it. */
+  answerProposal(id: string, approve: boolean): Promise<ProposalResult> {
+    return request(`/api/control/proposals/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ approve }) })
+  },
+
+  /** Null when there is no goal, or nothing done to set against it. */
+  checkGoal(id: string, locale: string): Promise<{ goal: GoalCheck | null }> {
+    return request("/api/control/goal", { method: "POST", body: JSON.stringify({ id, locale }) })
   },
 
   fetchMonitorConversations(): Promise<MonitorSnapshotPayload> {

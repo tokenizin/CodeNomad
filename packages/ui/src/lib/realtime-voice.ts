@@ -236,6 +236,8 @@ export class RealtimeVoiceClient {
     private preferredEngine: RealtimeVoiceEngine = "ultron",
     /** Voice to ask that engine for; its own default if absent. */
     private voice?: string,
+    /** Whom to talk to; the usual assistant if absent. */
+    private role?: "mistro",
   ) {
     this.onStateChange = onStateChange
     this.onTranscript = onTranscript
@@ -422,6 +424,7 @@ export class RealtimeVoiceClient {
         type: "voice_start",
         engine: this.preferredEngine,
         ...(this.voice ? { voice: this.voice } : {}),
+        ...(this.role ? { role: this.role } : {}),
       }),
     )
 

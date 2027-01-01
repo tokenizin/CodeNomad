@@ -49,6 +49,8 @@ export interface VoiceConversationOptions {
   sessionId?: string
   /** Read when a conversation starts; see conversation-voice.ts. */
   voice?: Accessor<string>
+  /** Whom to talk to; the usual assistant if absent. */
+  role?: "mistro"
   onTranscript?: (entry: TranscriptEntry) => void
   onStateChange?: (state: VoiceConversationState) => void
 }

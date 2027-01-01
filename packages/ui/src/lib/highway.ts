@@ -17,6 +17,10 @@ const STATE_OF: Record<WorkFlag, WorkState> = {
   outOfOrder: "risk",
   slow: "risk",
   stale: "risk",
+  late: "risk",
+  unmerged: "risk",
+  noEvidence: "risk",
+  drift: "risk",
   waitingOn: "quiet",
 }
 
@@ -113,4 +117,9 @@ export function highwayBuilder() {
     ].filter((link) => shown.has(link.a) && shown.has(link.b))
     return { roads, links, hidden: items.length - shown.size }
   }
+}
+
+/** Mistro Control's alerts that were not there before; none while nothing is known yet, as when the app opens. */
+export function newControlAlerts<T extends { id: string }>(alerts: readonly T[], before: ReadonlySet<string> | null): T[] {
+  return before ? alerts.filter(({ id }) => id.startsWith("control:") && !before.has(id)) : []
 }

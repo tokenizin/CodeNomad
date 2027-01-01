@@ -10,6 +10,9 @@ export const SLOW_MS = 10 * MINUTE
 /** Begun, and left alone for this long. */
 export const STALE_MS = 48 * HOUR
 /** Two sessions in one folder only get in each other's way when both are recent. */
+/** Finished tasks of one size needed before they say how long one takes. */
+const MIN_HISTORY = 3
+const DAY = 24 * HOUR
 const SAME_FOLDER_MS = 24 * HOUR
 /** Finished work leaves the map after this. */
 const DONE_MS = 7 * 24 * HOUR
@@ -34,6 +37,8 @@ export interface ToolSession {
   conversationId?: string
   /** Text that may name the task it works on. */
   taskHint?: string
+  /** What it was asked to do, in the person's words. */
+  goal?: string
 }
 
 export interface TaskInput {
@@ -43,7 +48,11 @@ export interface TaskInput {
   status: string
   dependsOn?: unknown
   progress?: number
+  complexity?: string
+  hasEvidence?: boolean
   createdAt?: number
+  /** Only when the task says so itself. */
+  completedAt?: number
   updatedAt?: number
 }
 
@@ -147,6 +156,22 @@ function shellEdits(input: WorkInputs, editedOf: ReadonlyMap<ToolSession, string
   }
 }
 
+/** Middle duration in days of the finished tasks, by size. Nothing is guessed: sizes with little history are left out. */
+export function typicalDays(tasks: readonly TaskInput[]): Map<string, number> {
+  const bySize = new Map<string, number[]>()
+  for (const { status, complexity, createdAt, completedAt } of tasks) {
+    if (status !== "completed" || !complexity || !createdAt || !completedAt || completedAt <= createdAt) continue
+    bySize.set(complexity, [...(bySize.get(complexity) ?? []), (completedAt - createdAt) / DAY])
+  }
+  return new Map(
+    [...bySize].filter(([, days]) => days.length >= MIN_HISTORY).map(([size, days]) => {
+      const sorted = days.sort((a, b) => a - b)
+      const middle = sorted.length >> 1
+      return [size, sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2]
+    }),
+  )
+}
+
 export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: WorkOverlap[]; hidden: number } {
   const { now } = input
   const drafts: Draft[] = []
@@ -229,12 +254,18 @@ export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: 
   const workers = new Map<string, Draft[]>()
   for (const draft of drafts) if (draft.item.taskId) workers.set(draft.item.taskId, [...(workers.get(draft.item.taskId) ?? []), draft])
 
+  const typical = typicalDays(input.tasks)
   for (const task of input.tasks) {
     const stage = TASK_STAGE[task.status]
     if (!stage) continue
     const id = `nomadworks:${task.taskId}`
     const on = workers.get(id) ?? []
     const updated = Math.max(task.updatedAt ?? 0, task.createdAt ?? 0, ...on.map((worker) => worker.updated))
+    const days = typical.get(task.complexity ?? "")
+    const unmerged = stage === "done" && on.some((worker) => worker.item.openFiles > 0)
+    // Older ones are history: the map is about what can still be acted on.
+    const unproven = stage === "done" && !task.hasEvidence && Boolean(task.complexity) && task.complexity !== "tiny" && now - updated < DONE_MS
+    const late = days !== undefined && stage !== "done" && stage !== "idea" && stage !== "planned" && now - (task.createdAt ?? now) > Math.max(DAY, 2 * days * DAY)
     const model = on.find((worker) => worker.item.running && worker.item.model)?.item.model
     drafts.push({
       updated,
@@ -246,7 +277,13 @@ export function buildWorkMap(input: WorkInputs): { items: WorkItem[]; overlaps: 
         project: input.tasksGit?.project ?? input.tasksProject,
         stage,
         running: on.some((worker) => worker.item.running),
-        flags: task.status === "blocked" || task.status === "failed" ? [task.status] : [],
+        flags: [
+          ...(task.status === "blocked" || task.status === "failed" ? ([task.status] as const) : []),
+          ...(late ? (["late"] as const) : []),
+          ...(unmerged ? (["unmerged"] as const) : []),
+          ...(unproven ? (["noEvidence"] as const) : []),
+        ],
+        ...(days === undefined ? {} : { typicalDays: Math.round(days * 10) / 10 }),
         ...(model ? { model } : {}),
         ...(task.progress === undefined ? {} : { progress: task.progress }),
         dependsOn: parseDependsOn(task.dependsOn).flatMap((dependency) => taskItemId.get(dependency) ?? []),
