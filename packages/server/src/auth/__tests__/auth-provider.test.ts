@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach } from "bun:test"
 import {
   isStarGuardJwtAllowed,
+  isStarGuardSiteHandoffAllowed,
   resolveAuthProvider,
   resolveStarGuardPublicUrl,
   shouldRedirectLoginToStarGuard,
@@ -22,7 +23,8 @@ describe("auth-provider", () => {
   it("defaults to starguard for tokenizin host", () => {
     process.env.CODENOMAD_PUBLIC_URL = "https://codenomad.tokenizin.com"
     expect(resolveAuthProvider()).toBe("starguard")
-    expect(shouldRedirectLoginToStarGuard()).toBe(true)
+    expect(shouldRedirectLoginToStarGuard()).toBe(false)
+    expect(isStarGuardSiteHandoffAllowed()).toBe(false)
   })
 
   it("uses cloudflare-access for prestix host", () => {

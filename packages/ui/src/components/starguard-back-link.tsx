@@ -1,14 +1,11 @@
 import { Component, Show, createMemo } from "solid-js"
 import { Shield } from "lucide-solid"
 import { useI18n } from "../lib/i18n"
-import { isWebHost } from "../lib/runtime-env"
 import { starGuardReturnHref } from "../lib/starguard-auth"
 
 function shouldShowStarGuardBackLink(): boolean {
-  if (typeof window === "undefined") return false
-  if (!isWebHost()) return false
-  const host = window.location.hostname
-  return host !== "localhost" && host !== "127.0.0.1"
+  // Site access is the CodeNomad username and password. Do not offer a StarGuard bounce.
+  return false
 }
 
 const StarGuardBackLink: Component = () => {

@@ -13,11 +13,8 @@
 // workspace for the same folder in place (see WorkspaceManager.create), so
 // each retry attempt just re-issues the create call.
 //
-// A StarGuard re-auth is only attempted as a secondary remedy, when a
-// relaunch attempt itself fails with what looks like an expired/invalid
-// CodeNomad session (401/403) — that's a real but different failure mode
-// (the browser's own session with the CodeNomad server lapsed) and doesn't
-// apply when no StarGuard token is in play (e.g. plain local dev).
+// Site access is the CodeNomad username and password. A 401/403 means that
+// session lapsed; the browser must sign in again on /login, not via StarGuard.
 // ---------------------------------------------------------------------------
 
 import type { WorkspaceDescriptor } from '@codenomad/api-types'
@@ -26,10 +23,8 @@ import {
   startReconnect,
   incrementRetry,
   MAX_RETRIES,
-  starGuardToken,
   getReconnectAbortSignal,
 } from "../stores/session-recovery"
-import { getStoredStarGuardToken } from "./server-events"
 import { serverApi } from "./api-client"
 import { getLogger } from "./logger"
 
@@ -64,23 +59,6 @@ function isAuthFailureMessage(message: string): boolean {
     lower.includes("unauthorized") ||
     lower.includes("forbidden")
   )
-}
-
-/** Best-effort StarGuard cookie refresh; failures just fall through to the next retry. */
-async function reauthWithStarGuard(token: string, signal: AbortSignal | null): Promise<boolean> {
-  try {
-    const response = await fetch(`/auth/starguard?starguard_token=${encodeURIComponent(token)}`, {
-      method: "GET",
-      credentials: "include",
-      redirect: "manual",
-      signal: signal ?? undefined,
-    })
-    // Opaque redirect (type === "opaqueredirect") means the server responded
-    // with a 302 and the cookie was set in the response headers.
-    return response.ok || response.type === "opaqueredirect"
-  } catch {
-    return false
-  }
 }
 
 /**
@@ -151,11 +129,7 @@ export async function reconnectWithRecovery(
       const message = error instanceof Error ? error.message : String(error)
 
       if (isAuthFailureMessage(message)) {
-        const token = getStoredStarGuardToken() ?? starGuardToken()
-        if (token) {
-          log.info("Relaunch blocked by an auth failure, refreshing StarGuard session", { instanceId })
-          await reauthWithStarGuard(token, signal)
-        }
+        log.info("Relaunch blocked by an auth failure; site session requires the CodeNomad login", { instanceId })
       }
 
       incrementRetry(instanceId, message)

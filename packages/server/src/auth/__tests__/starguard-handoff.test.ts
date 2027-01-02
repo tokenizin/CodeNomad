@@ -71,6 +71,8 @@ describe("GET /auth/starguard with ?handoff=", () => {
     const authManager = {
       getSessionFromRequest: () => null,
       getStatus: () => ({ username: "fallback" }),
+      isDevAutoLoginEnabled: () => false,
+      issueAutoLoginTicket: () => null,
       createSession: (username: string) => (created.push(username), { id: "sid-1" }),
       setSessionCookieWithOptions: (_reply: unknown, id: string) => void cookies.push(id),
     }
@@ -84,57 +86,54 @@ describe("GET /auth/starguard with ?handoff=", () => {
     return { app, created, cookies, restore: () => void (globalThis.fetch = original) }
   }
 
-  it("exchanges the handoff, creates the session and redirects without bouncing to /login", async () => {
-    const jwt = await sessionJwt()
-    const { app, created, cookies, restore } = build((async () => json({ sessionToken: jwt, audience: "codeNomad" })) as unknown as typeof fetch)
+  it("refuses a portal handoff and sends the visitor to the password login", async () => {
+    let calls = 0
+    const { app, created, cookies, restore } = build((async () => {
+      calls++
+      return json({ sessionToken: "sess.tok.en", audience: "codeNomad" })
+    }) as unknown as typeof fetch)
     try {
       const res = await app.inject({ method: "GET", url: `/auth/starguard?handoff=${HANDOFF}&audience=codeNomad` })
       expect(res.statusCode).toBe(302)
-      expect(res.headers.location).toBe(`/#starguard_token=${encodeURIComponent(jwt)}`)
-      expect(created).toEqual(["a@b.co"])
-      expect(cookies).toEqual(["sid-1"])
-    } finally {
-      restore()
-    }
-  })
-
-  it("answers 401 (not a redirect to /login) when the exchange fails", async () => {
-    const { app, created, restore } = build((async () => json({ error: "Handoff token already used" }, 401)) as unknown as typeof fetch)
-    try {
-      const res = await app.inject({ method: "GET", url: `/auth/starguard?handoff=${HANDOFF}&audience=codeNomad` })
-      expect(res.statusCode).toBe(401)
-      expect(res.headers.location).toBeUndefined()
+      expect(res.headers.location).toBe("/login")
       expect(created).toEqual([])
-    } finally {
-      restore()
-    }
-  })
-
-  it("rejects a handoff for another audience with 400 and never calls the portal", async () => {
-    let calls = 0
-    const { app, restore } = build((async () => (calls++, json({}))) as unknown as typeof fetch)
-    try {
-      for (const url of [`/auth/starguard?handoff=${HANDOFF}&audience=blog`, `/auth/starguard?handoff=${HANDOFF}`]) {
-        expect((await app.inject({ method: "GET", url })).statusCode).toBe(400)
-      }
+      expect(cookies).toEqual([])
       expect(calls).toBe(0)
     } finally {
       restore()
     }
   })
 
-  it("still accepts the legacy ?starguard_token= and falls back to /login with nothing", async () => {
+  it("sends a legacy ?starguard_token= to /login without creating a session", async () => {
     const jwt = await sessionJwt()
     const { app, created, restore } = build((async () => json({}, 500)) as unknown as typeof fetch)
     try {
       const legacy = await app.inject({ method: "GET", url: `/auth/starguard?starguard_token=${jwt}` })
       expect(legacy.statusCode).toBe(302)
-      expect(legacy.headers.location).toBe(`/#starguard_token=${encodeURIComponent(jwt)}`)
-      expect(created).toEqual(["a@b.co"])
+      expect(legacy.headers.location).toBe("/login")
+      expect(created).toEqual([])
 
       const none = await app.inject({ method: "GET", url: "/auth/starguard" })
       expect(none.statusCode).toBe(302)
       expect(none.headers.location).toBe("/login")
+    } finally {
+      restore()
+    }
+  })
+
+  it("GET /login shows the password page instead of bouncing to the portal", async () => {
+    const { app, restore } = build((async () => json({}, 500)) as unknown as typeof fetch)
+    try {
+      const res = await app.inject({
+        method: "GET",
+        url: "/login?starguard_token=not-a-site-login",
+        headers: { "x-forwarded-for": "203.0.113.10" },
+        remoteAddress: "203.0.113.10",
+      })
+      expect(res.statusCode).toBe(200)
+      expect(res.headers.location).toBeUndefined()
+      expect(res.body).toContain("Username")
+      expect(res.body).toContain("Password")
     } finally {
       restore()
     }

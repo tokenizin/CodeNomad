@@ -68,28 +68,30 @@ describe("owner allowlist", () => {
       return { app, created }
     }
 
-    it("creates a session for the owner", async () => {
+    it("does not create a site session even for the owner", async () => {
       process.env.CODENOMAD_OWNER_EMAILS = "owner@example.com"
       const { app, created } = build()
       const res = await app.inject({ method: "GET", url: `/auth/starguard?token=${await jwtFor({ email: "owner@example.com" })}` })
       expect(res.statusCode).toBe(302)
-      expect(created).toEqual(["owner@example.com"])
-    })
-
-    it("answers 403 without a session for another valid account", async () => {
-      process.env.CODENOMAD_OWNER_EMAILS = "owner@example.com"
-      const { app, created } = build()
-      const res = await app.inject({ method: "GET", url: `/auth/starguard?token=${await jwtFor({ email: "stas@example.com" })}` })
-      expect(res.statusCode).toBe(403)
-      expect(res.headers.location).toBeUndefined()
+      expect(res.headers.location).toBe("/login")
       expect(created).toEqual([])
     })
 
-    it("refuses wallet-only tokens when the lock is on", async () => {
+    it("sends another valid account to /login without a site session", async () => {
+      process.env.CODENOMAD_OWNER_EMAILS = "owner@example.com"
+      const { app, created } = build()
+      const res = await app.inject({ method: "GET", url: `/auth/starguard?token=${await jwtFor({ email: "stas@example.com" })}` })
+      expect(res.statusCode).toBe(302)
+      expect(res.headers.location).toBe("/login")
+      expect(created).toEqual([])
+    })
+
+    it("sends wallet-only tokens to /login without a site session", async () => {
       process.env.CODENOMAD_OWNER_EMAILS = "owner@example.com"
       const { app, created } = build()
       const res = await app.inject({ method: "GET", url: `/auth/starguard?token=${await jwtFor({})}` })
-      expect(res.statusCode).toBe(403)
+      expect(res.statusCode).toBe(302)
+      expect(res.headers.location).toBe("/login")
       expect(created).toEqual([])
     })
   })

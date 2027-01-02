@@ -2,7 +2,8 @@ import type { FastifyReply, FastifyRequest } from "fastify"
 import type { AuthManager } from "./manager"
 
 /**
- * - starguard: remote visitors sign in through the StarWorld portal (tokenizin.com SSO).
+ * - starguard: Tokenizin instance. The HTML site is username/password only.
+ *   StarGuard JWTs still authenticate API and WebSocket callers (chat, voice, sidecars).
  * - cloudflare-access: Cloudflare Access authenticates at the edge (Prestix).
  * - password: remote visitors get CodeNomad's own username/password page; StarGuard JWTs are ignored.
  *   Used for per-person instances (e.g. one macOS user per CodeNomad) on their own hostname.
@@ -35,11 +36,20 @@ export function resolveAuthProvider(): CodeNomadAuthProvider {
   return "starguard"
 }
 
+/** Remote /login never bounces to the StarWorld portal. Prestix stays on Cloudflare Access. */
 export function shouldRedirectLoginToStarGuard(): boolean {
-  return resolveAuthProvider() === "starguard"
+  return false
 }
 
-/** StarGuard JWTs grant access only when the instance is not in password-only mode. */
+/**
+ * StarGuard may not open the HTML site. Password (or Cloudflare Access) is the only site gate.
+ * Kept so callers can refuse a portal handoff without disabling API JWTs.
+ */
+export function isStarGuardSiteHandoffAllowed(): boolean {
+  return false
+}
+
+/** StarGuard JWTs grant API/WS access only when the instance is not in password-only mode. */
 export function isStarGuardJwtAllowed(): boolean {
   return resolveAuthProvider() !== "password"
 }

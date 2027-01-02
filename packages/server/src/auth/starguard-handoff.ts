@@ -1,11 +1,8 @@
 /**
  * StarGuard SSO handoff → portal session.
  *
- * When the portal opts CodeNomad into handoff (SSO_HANDOFF_AUDIENCES ∋ codeNomad) its launch route
- * redirects to `/auth/starguard?handoff=<60 s single-use JWT>&audience=codeNomad` instead of putting the
- * user's session JWT in the URL. The handoff is NOT a session: CodeNomad swaps it, server-side, for its own
- * portal session via `POST {portal}/api/sso/exchange`, then continues exactly like the legacy
- * `?starguard_token=` flow (verify with AUTH_SECRET, create the CodeNomad session, set the cookie).
+ * CodeNomad HTML access is the username and password. A portal handoff must not create a site session.
+ * `exchangeStarGuardHandoff` still swaps a 60 s handoff for a portal session token for API callers.
  */
 import { resolveStarGuardPublicUrl } from "./auth-provider"
 

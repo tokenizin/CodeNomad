@@ -4,8 +4,7 @@ import { z } from "zod"
 import type { AuthManager } from "../../auth/manager"
 import type { StarGuardJwtHandler } from "../../auth/starguard-jwt"
 import {
-  resolveStarGuardPublicUrl,
-  shouldRedirectLoginToStarGuard,
+  isStarGuardSiteHandoffAllowed,
   tryBootstrapCloudflareAccessSession,
 } from "../../auth/auth-provider"
 import { isLoopbackAddress } from "../../auth/http-auth"
@@ -106,13 +105,6 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps) {
       return
     }
 
-    const query = request.query as { starguard_token?: string; token?: string }
-    const ssoToken = (query.starguard_token ?? query.token)?.trim()
-    if (ssoToken) {
-      reply.redirect(`/auth/starguard?starguard_token=${encodeURIComponent(ssoToken)}`)
-      return
-    }
-
     // Avoid caching the login page (helps with bfcache/back behavior).
     reply.header("Cache-Control", "no-store")
     reply.header("Pragma", "no-cache")
@@ -124,16 +116,8 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps) {
       return
     }
 
-    // Tokenizin (StarGuard SSO): remote visitors without JWT go back to StarWorld portal.
-    // Prestix/local profiles show the CodeNomad login page instead.
-    const forwardedFor = (request.headers["x-forwarded-for"] as string)?.split(",")[0]?.trim()
-    const visitorIp = forwardedFor || request.socket.remoteAddress
-    if (!isLoopbackAddress(visitorIp) && shouldRedirectLoginToStarGuard()) {
-      const starguardBase = resolveStarGuardPublicUrl()
-      reply.redirect(`${starguardBase}/?codenomad=signin`)
-      return
-    }
-
+    // Tokenizin and per-person instances: username/password only. A portal JWT or
+    // ?starguard_token= on /login must not open the site and must not bounce to StarGuard.
     const status = deps.authManager.getStatus()
     const autoLoginTicket = deps.authManager.isDevAutoLoginEnabled()
       ? deps.authManager.issueAutoLoginTicket() ?? undefined
@@ -142,6 +126,12 @@ export function registerAuthRoutes(app: FastifyInstance, deps: RouteDeps) {
   })
 
   app.get("/auth/starguard", async (request, reply) => {
+    // Site access is the CodeNomad username and password. A portal handoff must not create a session.
+    if (!isStarGuardSiteHandoffAllowed()) {
+      reply.redirect("/login")
+      return
+    }
+
     const handler = deps.starGuardJwtHandler
     if (!handler?.isEnabled()) {
       reply.code(503).type("text/plain").send("StarGuard JWT not configured (set AUTH_SECRET)")
