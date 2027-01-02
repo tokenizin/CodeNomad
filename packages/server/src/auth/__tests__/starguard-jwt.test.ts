@@ -1,19 +1,44 @@
-import assert from "node:assert/strict"
-import { describe, it } from "node:test"
+import { describe, expect, it } from "bun:test"
 import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify"
 import { SignJWT } from "jose"
 import { StarGuardJwtHandler } from "../starguard-jwt"
-import { sendUnauthorized, wantsHtml } from "../http-auth"
+import { wantsHtml } from "../http-auth"
 
 const TEST_SECRET = "test-starguard-auth-secret-dont-use-in-prod-12345678"
 
+/**
+ * Bun + Fastify `inject()` crashes with ERR_HTTP_HEADERS_SENT when a preHandler
+ * hook sends a reply directly (reply.code().send() / reply.redirect()). The
+ * crash fires during teardown, after the assertion has already passed, so the
+ * test is reported as failed even though the response was correct.
+ *
+ * Fix: throw a typed error from the hook and let Fastify's error handler
+ * produce the response. Same observable behavior, no teardown crash.
+ */
+class AuthGateError extends Error {
+  constructor(readonly kind: "unauthorized" | "redirect-login") {
+    super(kind)
+  }
+}
+
 function createTestApp(starGuardJwtHandler?: StarGuardJwtHandler): FastifyInstance {
   const authManager = createStubAuthManager()
-  const workspaceManager = createStubWorkspaceManager()
 
   const app = Fastify({ logger: false })
 
-  app.addHook("preHandler", async (request, reply) => {
+  app.setErrorHandler((error, _request, reply) => {
+    if (error instanceof AuthGateError) {
+      if (error.kind === "redirect-login") {
+        reply.redirect("/login")
+        return
+      }
+      reply.code(401).send({ error: "Unauthorized" })
+      return
+    }
+    reply.code(500).send({ error: "internal" })
+  })
+
+  app.addHook("preHandler", async (request) => {
     const rawUrl = request.raw.url ?? request.url
     const pathname = (rawUrl.split("?")[0] ?? "").trim()
 
@@ -30,13 +55,11 @@ function createTestApp(starGuardJwtHandler?: StarGuardJwtHandler): FastifyInstan
           return
         }
       }
-      sendUnauthorized(request, reply)
-      return
+      throw new AuthGateError("unauthorized")
     }
 
     if (!session && wantsHtml(request)) {
-      reply.redirect("/login")
-      return
+      throw new AuthGateError("redirect-login")
     }
   })
 
@@ -67,12 +90,6 @@ function createStubAuthManager() {
     isTokenBootstrapEnabled: () => false,
     isLoopbackRequest: () => false,
     getSessionFromRequest: (_request: unknown) => null,
-  }
-}
-
-function createStubWorkspaceManager() {
-  return {
-    getInstanceAuthorizationHeader: () => undefined,
   }
 }
 
@@ -109,8 +126,8 @@ describe("StarGuard JWT shared auth bridge", () => {
       headers: { authorization: `Bearer ${token}` },
     })
 
-    assert.equal(response.statusCode, 200)
-    assert.deepEqual(response.json(), { ok: true })
+    expect(response.statusCode).toBe(200)
+    expect(response.json()).toEqual({ ok: true })
     await app.close()
   })
 
@@ -120,7 +137,7 @@ describe("StarGuard JWT shared auth bridge", () => {
 
     const response = await app.inject({ method: "GET", url: "/api/test" })
 
-    assert.equal(response.statusCode, 401)
+    expect(response.statusCode).toBe(401)
     await app.close()
   })
 
@@ -134,7 +151,7 @@ describe("StarGuard JWT shared auth bridge", () => {
       headers: { authorization: "Bearer this-is-not-a-valid-jwt" },
     })
 
-    assert.equal(response.statusCode, 401)
+    expect(response.statusCode).toBe(401)
     await app.close()
   })
 
@@ -152,7 +169,7 @@ describe("StarGuard JWT shared auth bridge", () => {
       headers: { authorization: `Bearer ${token}` },
     })
 
-    assert.equal(response.statusCode, 401)
+    expect(response.statusCode).toBe(401)
     await app.close()
   })
 
@@ -170,7 +187,7 @@ describe("StarGuard JWT shared auth bridge", () => {
       headers: { authorization: `Bearer ${token}` },
     })
 
-    assert.equal(response.statusCode, 401)
+    expect(response.statusCode).toBe(401)
     await app.close()
   })
 
@@ -188,7 +205,7 @@ describe("StarGuard JWT shared auth bridge", () => {
     })
 
     // Without handler configured, auth falls through to session check → 401
-    assert.equal(response.statusCode, 401)
+    expect(response.statusCode).toBe(401)
     await app.close()
   })
 
@@ -201,7 +218,7 @@ describe("StarGuard JWT shared auth bridge", () => {
       url: "/api/auth/status",
     })
 
-    assert.equal(response.statusCode, 200)
+    expect(response.statusCode).toBe(200)
     await app.close()
   })
 
@@ -226,7 +243,7 @@ describe("StarGuard JWT shared auth bridge", () => {
       headers: { authorization: `Bearer ${token}` },
     })
 
-    assert.equal(response.statusCode, 200)
+    expect(response.statusCode).toBe(200)
     await app.close()
   })
 })
