@@ -5,10 +5,13 @@ import { useOptionalInstanceMetadataContext } from "../lib/contexts/instance-met
 import { useI18n } from "../lib/i18n"
 import { getLogger } from "../lib/logger"
 import { parseMcpStatus, type ParsedMcpServer } from "../lib/model-sync/mcp-status"
+import {
+  resolveServiceStatus,
+  serviceStatusMessageKey,
+  type ServiceSection,
+} from "./instance-service-status-state"
 
 const log = getLogger("session")
-
-type ServiceSection = "lsp" | "mcp" | "plugins"
 
 interface InstanceServiceStatusProps {
   sections?: ServiceSection[]
@@ -36,17 +39,18 @@ const InstanceServiceStatus: Component<InstanceServiceStatusProps> = (props) => 
 
   const metadataAccessor = metadataContext?.metadata ?? (() => instance().metadata)
   const metadata = createMemo(() => metadataAccessor())
-  const hasLspMetadata = () => metadata()?.lspStatus !== undefined
-  const hasMcpMetadata = () => metadata()?.mcpStatus !== undefined
-  const hasPluginsMetadata = () => metadata()?.plugins !== undefined
 
   const lspServers = createMemo(() => metadata()?.lspStatus ?? [])
   const mcpServers = createMemo(() => parseMcpStatus(metadata()?.mcpStatus ?? undefined))
   const plugins = createMemo(() => metadata()?.plugins ?? [])
 
-  const isLspLoading = () => isLoading() || !hasLspMetadata()
-  const isMcpLoading = () => isLoading() || !hasMcpMetadata()
-  const isPluginsLoading = () => isLoading() || !hasPluginsMetadata()
+  // Three-state decision per section: loading / populated / no-workspace.
+  // `resolveServiceStatus` lives in a pure module so it is unit-testable
+  // (AC-4); "no workspace" wins over "loading" so a dead engine never
+  // keeps spinning on the perpetual "Loading…" text.
+  const lspState = createMemo(() => resolveServiceStatus({ isLoading: isLoading(), metadata: metadata() }))
+  const mcpState = createMemo(() => resolveServiceStatus({ isLoading: isLoading(), metadata: metadata() }))
+  const pluginsState = createMemo(() => resolveServiceStatus({ isLoading: isLoading(), metadata: metadata() }))
 
 
   const [pendingMcpActions, setPendingMcpActions] = createSignal<Record<string, "connect" | "disconnect">>({})
@@ -93,8 +97,8 @@ const InstanceServiceStatus: Component<InstanceServiceStatusProps> = (props) => 
         </div>
       </Show>
       <Show
-        when={!isLspLoading() && lspServers().length > 0}
-        fallback={renderEmptyState(isLspLoading() ? t("instanceServiceStatus.lsp.loading") : t("instanceServiceStatus.lsp.empty"))}
+        when={lspState() === "populated" && lspServers().length > 0}
+        fallback={renderEmptyState(t(serviceStatusMessageKey("lsp", lspState())))}
       >
         <div class="space-y-1.5">
           <For each={lspServers()}>
@@ -132,8 +136,8 @@ const InstanceServiceStatus: Component<InstanceServiceStatusProps> = (props) => 
         </div>
       </Show>
       <Show
-        when={!isMcpLoading() && mcpServers().length > 0}
-        fallback={renderEmptyState(isMcpLoading() ? t("instanceServiceStatus.mcp.loading") : t("instanceServiceStatus.mcp.empty"))}
+        when={mcpState() === "populated" && mcpServers().length > 0}
+        fallback={renderEmptyState(t(serviceStatusMessageKey("mcp", mcpState())))}
       >
         <div class="space-y-1.5">
           <For each={mcpServers()}>
@@ -207,8 +211,8 @@ const InstanceServiceStatus: Component<InstanceServiceStatusProps> = (props) => 
         </div>
       </Show>
       <Show
-        when={!isPluginsLoading() && plugins().length > 0}
-        fallback={renderEmptyState(isPluginsLoading() ? t("instanceServiceStatus.plugins.loading") : t("instanceServiceStatus.plugins.empty"))}
+        when={pluginsState() === "populated" && plugins().length > 0}
+        fallback={renderEmptyState(t(serviceStatusMessageKey("plugins", pluginsState())))}
       >
         <div class="space-y-1.5">
           <For each={plugins()}>

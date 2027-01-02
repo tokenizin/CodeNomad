@@ -364,6 +364,9 @@ async function main() {
     logger: workspaceLogger,
     getServerBaseUrl: () => serverMeta.localUrl,
     nodeExtraCaCertsPath,
+    // TASK-2027-01-01-001: persist the workspace registry next to config.yaml/state.yaml
+    // so workspaces survive a restart without relying on CODENOMAD_PREWARM_WORKSPACE.
+    registryPath: path.join(configLocation.baseDir, "workspaces.yaml"),
   })
   const fileSystemBrowser = new FileSystemBrowser({
     rootDir: options.rootDir,

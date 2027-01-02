@@ -12,6 +12,11 @@ export const settingsMessages = {
   "instanceServiceStatus.mcp.toggleAriaLabel": "Toggle {name} MCP server",
   "instanceServiceStatus.plugins.loading": "Loading plugins...",
   "instanceServiceStatus.plugins.empty": "No plugins configured.",
+  // No-workspace states (TASK-2027-01-01-003): a dead engine client must not
+  // keep showing "Loading…" — render an explicit "start a workspace" message.
+  "instanceServiceStatus.lsp.noWorkspace": "No workspace — start one to see LSP servers.",
+  "instanceServiceStatus.mcp.noWorkspace": "No workspace — start one to see MCP servers.",
+  "instanceServiceStatus.plugins.noWorkspace": "No workspace — start one to see plugins.",
   "permissionBanner.pendingRequests.one": "{count} pending request",
   "permissionBanner.pendingRequests.other": "{count} pending requests",
   "permissionBanner.detail.permission.one": "{count} permission",

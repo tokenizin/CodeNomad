@@ -26,6 +26,7 @@ import {
 } from "./opencode-auth"
 import { PreWriteGuard } from "./pre-write-guard"
 import { LeaseManager } from "./lease-manager"
+import { WorkspaceRegistry, defaultRegistryPath } from "./registry"
 
 const STARTUP_STABILITY_DELAY_MS = 1500
 
@@ -38,6 +39,19 @@ interface WorkspaceManagerOptions {
   getServerBaseUrl: () => string
   /** Optional CA bundle path to trust CodeNomad HTTPS certs. */
   nodeExtraCaCertsPath?: string
+  /**
+   * Durable workspace registry (TASK-2027-01-01-001). When omitted, a registry
+   * is created at `registryPath` (defaulting to `<configBaseDir>/workspaces.yaml`).
+   * Inject an existing instance in tests to control the on-disk location.
+   */
+  registry?: WorkspaceRegistry
+  /** On-disk path for the workspace registry when `registry` is not injected. */
+  registryPath?: string
+  /**
+   * The workspace runtime (process launcher). Injectable so tests can substitute
+   * a fake launcher and avoid spawning a real OpenCode engine.
+   */
+  runtime?: WorkspaceRuntime
 }
 
 interface WorkspaceRecord extends WorkspaceDescriptor {}
@@ -49,15 +63,46 @@ export class WorkspaceManager {
   private readonly opencodeAuth = new Map<string, { username: string; password: string; authorization: string }>()
   private readonly leaseManager: LeaseManager
   private readonly preWriteGuard: PreWriteGuard
+  private readonly registry: WorkspaceRegistry
 
   constructor(private readonly options: WorkspaceManagerOptions) {
-    this.runtime = new WorkspaceRuntime(this.options.eventBus, this.options.logger)
+    this.runtime = options.runtime ?? new WorkspaceRuntime(this.options.eventBus, this.options.logger)
     this.codeNomadPluginUrl = getCodeNomadPluginUrl()
     
     // Initialize lease manager for FLWF protocol
     const repoRoot = options.rootDir
     this.leaseManager = new LeaseManager(repoRoot)
     this.preWriteGuard = new PreWriteGuard(this.leaseManager)
+
+    // TASK-2027-01-01-001: durable registry so the live workspace set survives a
+    // restart. Reloaded entries are status "stopped" (a persisted process is
+    // never alive across a restart) and are NOT auto-launched — that is the
+    // pre-warm flag's job. Missing/corrupt registry degrades to empty (AC-4).
+    const registryPath = options.registryPath ?? defaultRegistryPath()
+    this.registry = options.registry ?? new WorkspaceRegistry(registryPath, this.options.logger)
+    this.registry.load()
+    this.replayRegistry()
+  }
+
+  /**
+   * Replay the durable registry into the live in-memory map after a reload, so a
+   * restarted server lists the previously-known workspaces without re-launching
+   * them. De-duplicates by resolved folder (mirrors `collapseDuplicateWorkspaces`)
+   * and normalizes any persisted "ready"/"starting" status to "stopped".
+   */
+  private replayRegistry(): void {
+    for (const descriptor of this.registry.toDescriptors()) {
+      // Skip folders already present in the live map (e.g. a concurrent create
+      // during boot); the live entry is the source of truth for those.
+      if (this.findByFolder(descriptor.path)) {
+        continue
+      }
+      this.workspaces.set(descriptor.id, { ...descriptor, status: "stopped" })
+      this.options.logger.info(
+        { workspaceId: descriptor.id, path: descriptor.path },
+        "Restored workspace from persisted registry (stopped)",
+      )
+    }
   }
 
   /**
@@ -283,6 +328,9 @@ export class WorkspaceManager {
 
     this.workspaces.set(id, descriptor)
 
+    // TASK-2027-01-01-001: make the new workspace durable immediately, so even a
+    // workspace that fails to launch is recorded (as "starting", then "error").
+    this.persistWorkspace(descriptor)
 
     this.options.eventBus.publish({ type: "workspace.created", workspace: descriptor })
 
@@ -342,6 +390,7 @@ export class WorkspaceManager {
       descriptor.port = port
       descriptor.status = "ready"
       descriptor.updatedAt = new Date().toISOString()
+      this.persistWorkspace(descriptor)
       this.options.eventBus.publish({ type: "workspace.started", workspace: descriptor })
       this.options.logger.info({ workspaceId: id, port }, "Workspace ready")
       void this.warmInstanceInteractiveRoutes(id, port, workspacePath)
@@ -350,6 +399,7 @@ export class WorkspaceManager {
       descriptor.status = "error"
       descriptor.error = error instanceof Error ? error.message : String(error)
       descriptor.updatedAt = new Date().toISOString()
+      this.persistWorkspace(descriptor)
       this.options.eventBus.publish({ type: "workspace.error", workspace: descriptor })
       this.options.logger.error({ workspaceId: id, err: error }, "Workspace failed to start")
       throw error
@@ -375,6 +425,7 @@ export class WorkspaceManager {
 
     this.workspaces.delete(id)
     this.opencodeAuth.delete(id)
+    this.unpersistWorkspace(id)
     clearWorkspaceSearchCache(workspace.path)
     if (!wasRunning) {
       this.options.eventBus.publish({ type: "workspace.stopped", workspaceId: id })
@@ -436,6 +487,22 @@ export class WorkspaceManager {
       throw new Error("Workspace not found")
     }
     return workspace
+  }
+
+  /**
+   * TASK-2027-01-01-001: mirror a live workspace into the durable registry so it
+   * survives a restart. Safe to call on every mutation (create/ready/error/exit);
+   * it upserts by id and persists the durable subset only.
+   */
+  private persistWorkspace(descriptor: WorkspaceDescriptor): void {
+    this.registry.upsert(descriptor)
+  }
+
+  /**
+   * TASK-2027-01-01-001: remove a workspace from the durable registry on delete.
+   */
+  private unpersistWorkspace(id: string): void {
+    this.registry.remove(id)
   }
 
   private resolveBinaryPath(identifier: string): string {
@@ -757,5 +824,9 @@ export class WorkspaceManager {
       workspace.error = `Process exited with code ${info.code}`
       this.options.eventBus.publish({ type: "workspace.error", workspace })
     }
+
+    // TASK-2027-01-01-001: keep the durable status in sync with the live one so a
+    // restart reflects the last observed state (stopped vs. error).
+    this.persistWorkspace(workspace)
   }
 }

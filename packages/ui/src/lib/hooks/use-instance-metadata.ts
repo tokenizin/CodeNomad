@@ -9,6 +9,10 @@ const pendingMetadataRequests = new Set<string>()
 
 function hasMetadataLoaded(metadata?: Instance["metadata"]): boolean {
   if (!metadata) return false
+  // No engine client: metadata can never be fetched, so the "no workspace"
+  // state is terminal. Treat it as loaded so the metadata effect stops
+  // re-triggering a fetch that will always early-return.
+  if (metadata.clientMissing) return true
   return "project" in metadata && "mcpStatus" in metadata && "lspStatus" in metadata && "plugins" in metadata
 }
 
@@ -16,6 +20,10 @@ export async function loadInstanceMetadata(instance: Instance, options?: { force
   const client = instance.client
   if (!client) {
     log.warn("[metadata] Skipping fetch; client missing", { instanceId: instance.id })
+    // Record the fact so the status component can render an explicit
+    // "no workspace" state instead of a perpetual "Loading…". Merged into any
+    // existing metadata; idempotent across repeated calls.
+    mergeInstanceMetadata(instance.id, { clientMissing: true })
     return
   }
 

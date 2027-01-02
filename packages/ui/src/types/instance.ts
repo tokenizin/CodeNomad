@@ -27,6 +27,11 @@ export interface InstanceMetadata {
   lspStatus?: LspStatus[] | null
   plugins?: string[] | null
   version?: string
+  // Set when the instance has no engine client (no workspace): metadata can never
+  // be fetched, so service sections render an explicit "no workspace" state
+  // instead of a perpetual "Loading…". Distinct from a missing fetch — when a
+  // client exists, lsp/mcp/plugins stay undefined until they are populated.
+  clientMissing?: boolean
 }
 
 
